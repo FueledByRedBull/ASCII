@@ -29,11 +29,20 @@ Rendered directly with `ascii-engine.exe` (`--cols 120 --rows 36 --scale fill`):
 
 ## Desktop app (ASCII Studio)
 
-<img src="assets/examples/studio-dark.png" alt="ASCII Studio in dark mode showing a truecolor kitten render, preset cards, grid sliders, and export controls" width="900">
+<img src="assets/examples/studio-dark.png" alt="ASCII Studio in dark mode showing a truecolor kitten render, preset cards, grid sliders, Discord character-limit toggle, and export controls" width="900">
 
 ASCII Studio wraps `ascii-engine.exe` in a native Windows window (Tauri v2 with Microsoft Edge WebView2) for drag-and-drop previews, presets (`Classic`, `Classic Paper`, `Full Color`, `Block Art`, `Anime`, `UI / Crisp`), live grid and contour sliders, a Discord `<2,000`-character mode with one-click fenced copy, before/after comparison, plain-text copy, and export to `.png`, `.jpg`, `.bmp`, `.txt`, `.mp4`, `.gif`, and `.areplay`.
 
 ## Installation
+
+### Download prebuilt Windows binaries
+
+Prebuilt Windows x64 binaries are published on [GitHub Releases](https://github.com/FueledByRedBull/ASCII/releases):
+
+- Single-file standalone desktop app (`ascii-studio-*-windows-x64.exe`): run directly from any folder with no side-by-side DLLs.
+- Portable CLI archive (`ascii-engine-*-windows-x64.zip`): unpack and run `ascii-engine.exe` from PowerShell or Command Prompt.
+
+Each release includes a `SHA256SUMS.txt` file for integrity checks.
 
 ### Prerequisites
 
@@ -77,7 +86,7 @@ cmake --build build-avx2 --target ascii-engine -j
 Package a standalone Windows x64 ZIP from a built tree:
 
 ```powershell
-.\package_windows_release.ps1 -BuildDirectory build-noopencv -Version 1.0.0
+.\package_windows_release.ps1 -BuildDirectory build-noopencv -Version 1.1.0
 ```
 
 </details>
