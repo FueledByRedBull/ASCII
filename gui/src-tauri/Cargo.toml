@@ -1,6 +1,6 @@
 [package]
 name = "ascii-studio"
-version = "0.1.0"
+version = "1.1.0"
 description = "Native Windows desktop GUI for ASCII Engine"
 edition = "2021"
 

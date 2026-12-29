@@ -19,6 +19,16 @@ OpenCV, AVX2, webcam, audio polish, GPU compute paths, and richer packaging are 
 
 ## Current Status
 
+### Release v1.1.0 update (2026-12-29)
+
+Built on top of the verified v1.0.0 baseline (`74/74` CTests passing on Windows MSVC, Linux GCC 15, and macOS Apple Silicon):
+
+- Added `--profile classic` (` .:-=+*#%@` brightness ramp), `--invert` (light-paper mode), explicit `--contours`, `--discord` (`<2,000`-char code-block auto-fit), and `--text-out <FILE>` (single-pass text alongside image/video export).
+- Upgraded contour extraction to perceptual multi-scale Scharr gradients and structure-tensor orientation with `-`, `_`, `|`, `/`, `\`, `(`, `)`, `^`, and `+` glyphs and speckle pruning.
+- Added native zero-dependency `.png` export using RFC 1951 fixed-Huffman deflate compression and atomic temp-file replacement.
+- Added runtime AVX2 dispatch (`src/core/avx2_kernels.cpp`) with automatic SSE2/scalar fallback, automatic OpenMP thread sizing, reusable scratch buffers, precomputed static DCT/Gabor glyph bases, and `-ffp-contract=off` on non-MSVC compilers for cross-architecture determinism.
+- Added ASCII Studio (`gui/`), a Tauri v2 + React Windows desktop frontend with a single-file Brotli-compressed standalone build (`gui/build_standalone.ps1`, ~11.1 MB with zero external DLLs).
+
 ### Completed correctness, algorithm and performance goal (2026-10-02)
 
 The goal was reordered into correctness
