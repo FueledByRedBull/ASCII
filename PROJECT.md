@@ -242,17 +242,20 @@ OpenCV, AVX2, webcam polish, audio polish, GPU compute, PNG output, and richer i
 
 ```text
 src/
-  core/        config, frame sources, pipeline, replay, temporal, motion, composition
+  core/        config, frame sources, pipeline, replay, temporal, motion, composition, output utils, CPU/AVX2/OpenMP helpers
   glyph/       font loading, glyph cache, character sets
   mapping/     glyph selection and color mapping
-  render/      terminal, block, bitmap, video rendering
+  render/      terminal, block, bitmap, native PNG, and video rendering
   terminal/    terminal capability and ANSI output
   audio/       audio decode/playback
-  cli/         CLI parsing
+  cli/         CLI parsing and interactive console input
 
-tests/         unit, replay, renderer, CLI smoke, baseline notes
+tests/         unit, replay, renderer, SIMD, contour, CLI smoke, baseline notes
 vendor/        vendored headers
-images/        local sample media
+assets/        rendered showcase images and desktop GUI screenshots
+docs/          engineering decisions
+gui/           Windows desktop studio application (Tauri v2 + React)
+images/        local sample media and tracked test fixture
 ```
 
 ## Build Policy
@@ -328,11 +331,11 @@ cmake -S . -B build-avx2 -DCMAKE_BUILD_TYPE=Release -DASCII_USE_OPENCV=OFF -DASC
 | image | none | render once to terminal |
 | image | `.txt` | write one text file |
 | image | video (`.mp4`, `.gif`, etc.) | encode a one-frame video/animation |
-| image | still (`.jpg`, `.jpeg`, `.bmp`) | write one rendered still image |
+| image | still (`.png`, `.jpg`, `.jpeg`, `.bmp`) | write one rendered still image |
 | video | none | live terminal playback |
 | video | `.txt` | write numbered text frames |
 | video | video (`.mp4`, `.gif`, etc.) | encode all rendered frames |
-| video | still (`.jpg`, `.jpeg`, `.bmp`) | write the first rendered frame only |
+| video | still (`.png`, `.jpg`, `.jpeg`, `.bmp`) | write the first rendered frame only |
 | any | unsupported extension | fail before processing with a clear error |
 
 ### Replay Commands
@@ -351,6 +354,7 @@ Use `--profile` or `profile = "..."` in config.
 - `natural`: balanced motion, temporal stability, and halftone detail for real-world video.
 - `anime`: preserves line art and flat regions with stronger temporal flicker suppression.
 - `ui`: prioritizes crisp text/shapes and disables halftone noise by default.
+- `classic`: pure monochrome ASCII using a full-range perceptual brightness ramp across ` .:-=+*#%@` with contours disabled by default. Combine with `--invert` for dark ink on white paper or `--contours` to layer contour outlines over classic shading.
 
 Profile values are applied before explicit CLI overrides.
 
@@ -361,7 +365,7 @@ Profile values are applied before explicit CLI overrides.
 - `line-art`: ASCII plus Unicode box-drawing glyphs for graphic sources.
 - `blocks`: Unicode shade and block glyphs.
 
-Renderer-only block primitives remain cached for block-art output but are excluded from normal glyph selection unless the selected set contains them. Contour overrides use `-`, `|`, `/`, `\\`, and `+`.
+Renderer-only block primitives remain cached for block-art output but are excluded from normal glyph selection unless the selected set contains them. Contour overrides use `-`, `_`, `|`, `/`, `\`, `(`, `)`, `^`, and `+` and are cached as renderer-only glyphs so bitmap exports work with every character set.
 
 ## Algorithm Contract
 
@@ -375,10 +379,10 @@ Per-frame pipeline intent:
 4. Build luminance and color buffers.
 5. Apply blur and edge detection.
 6. Compute multi-scale gradients, orientation, and adaptive edge data.
-7. Run the deterministic CPU contour pass: Difference-of-Gaussians, Sobel, non-maximum suppression, adaptive thresholding, and per-cell tangent histograms.
+7. Run the deterministic CPU contour pass: perceptual luminance conversion, multi-scale Scharr gradients, non-maximum suppression, global-percentile Canny hysteresis, doubled-angle structure-tensor orientation/coherence, sub-cell curve/apex/baseline placement, and cell-level contour linking with isolated speckle pruning.
 8. Aggregate per-cell statistics.
-9. Select glyphs using brightness, orientation, contrast, frequency, and texture signals.
-10. Override non-`blockart` glyphs with active ASCII contour glyphs (`-`, `|`, `/`, `\`, `+`) while preserving normal color mapping.
+9. Select glyphs using brightness, orientation, contrast, frequency, and texture signals (or direct perceptual brightness-ramp indexing in `ramp` / `--profile classic` mode).
+10. Override non-`blockart` glyphs with active ASCII contour glyphs (`-`, `_`, `|`, `/`, `\`, `(`, `)`, `^`, `+`) while preserving normal color mapping.
 11. Apply temporal smoothing, edge hysteresis, and transition costs.
 12. Map color.
 13. Render to terminal, text, bitmap, video, or replay.
@@ -510,15 +514,14 @@ Optional follow-up, not a v1 release gate:
 ## Known Limitations
 
 - On Windows, `cmake` and `ctest` may require the Visual Studio developer environment.
-- Verified still-image targets for the no-OpenCV MSVC/vcpkg build are `.jpg`, `.jpeg`, and `.bmp`.
-- `.png` output is intentionally rejected in this baseline because the FFmpeg still-image path crashed in local smoke testing.
+- Verified still-image targets for the no-OpenCV MSVC/vcpkg build are `.png`, `.jpg`, `.jpeg`, and `.bmp`. `.png` uses an in-tree zero-dependency PNG writer with atomic temp-file replacement.
 - Webcam support is v2/deferred for the no-OpenCV baseline.
 - Audio is best-effort/deferred and not a v1 release gate.
 - OpenCV-enabled builds need separate validation with OpenCV installed.
-- Performance targets pass on the measured Windows/MSVC host with the documented thread counts; other hosts and larger grids need separate measurements.
+- Performance targets pass on the measured Windows/MSVC host; runtime AVX2 dispatch and automatic OpenMP thread sizing improve defaults on x86/x64 hosts, though other hardware and larger grids still need separate measurements.
 - Unicode Windows paths require the MSVC UTF-8 application manifest and Windows 10 version 1903 or later; local verification used Windows 11.
-- The installed FFmpeg has no usable WebM encoder; `.webm` output fails clearly rather than producing a partial file.
-- Terminal output can select glyphs using a loaded font, but the terminal ultimately renders those codepoints with its own configured font. Known-font visual validation is therefore performed through bitmap/video outputs.
+- The default Windows vcpkg FFmpeg build ships without software WebM encoders (`libvpx`/`libaom`); `.webm` probes software encoders first, skips hardware-only encoders, and fails cleanly without leaving a partial file when none is present.
+- Terminal output can select glyphs using a loaded font, but the terminal draws those codepoints with its own configured font. Known-font visual validation is therefore performed through bitmap/video outputs.
 - Content profiles are deterministic hand-tuned presets, not empirically ranked quality claims.
 
 ## Future GPU Edge Downscaling

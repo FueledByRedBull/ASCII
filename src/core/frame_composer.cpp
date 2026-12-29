@@ -145,18 +145,39 @@ FrameComposer::Output FrameComposer::compose(const Pipeline::Result& result, Con
         // Overlay contours without retaining them as normal glyph history.
         if (contour_override) output.cells[i].codepoint = effective_stats.contour_codepoint;
 
-        uint8_t sr = 0;
-        uint8_t sg = 0;
-        uint8_t sb = 0;
-        ColorSpace::linear_to_srgb(
-            {effective_stats.mean_r, effective_stats.mean_g, effective_stats.mean_b}, sr, sg, sb);
-        const int row_dir = 1;
-        auto color = context.color_mapper.map_with_dither(
-            cell_x, cell_y, row_dir, sr / 255.0f, sg / 255.0f, sb / 255.0f, effective_stats.is_edge_cell);
+        if (context.color_mode == ColorMode::None && context.config.selector.invert) {
+            output.cells[i].fg_r = 16;
+            output.cells[i].fg_g = 16;
+            output.cells[i].fg_b = 16;
+            output.cells[i].bg_r = 255;
+            output.cells[i].bg_g = 255;
+            output.cells[i].bg_b = 255;
+        } else if (context.color_mode == ColorMode::None && context.config.selector.mode == "ramp") {
+            output.cells[i].fg_r = 235;
+            output.cells[i].fg_g = 235;
+            output.cells[i].fg_b = 235;
+            output.cells[i].bg_r = 0;
+            output.cells[i].bg_g = 0;
+            output.cells[i].bg_b = 0;
+        } else {
+            uint8_t sr = 0;
+            uint8_t sg = 0;
+            uint8_t sb = 0;
+            ColorSpace::linear_to_srgb(
+                {effective_stats.mean_r, effective_stats.mean_g, effective_stats.mean_b}, sr, sg, sb);
+            const int row_dir = 1;
+            auto color = context.color_mapper.map_with_dither(
+                cell_x, cell_y, row_dir, sr / 255.0f, sg / 255.0f, sb / 255.0f, effective_stats.is_edge_cell);
 
-        output.cells[i].fg_r = color.r;
-        output.cells[i].fg_g = color.g;
-        output.cells[i].fg_b = color.b;
+            output.cells[i].fg_r = color.r;
+            output.cells[i].fg_g = color.g;
+            output.cells[i].fg_b = color.b;
+            if (context.config.selector.invert) {
+                output.cells[i].bg_r = 255;
+                output.cells[i].bg_g = 255;
+                output.cells[i].bg_b = 255;
+            }
+        }
     }
 
     if (context.color_mode == ColorMode::BlockArt &&

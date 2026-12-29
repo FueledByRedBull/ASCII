@@ -33,6 +33,9 @@ private:
     std::vector<char> out_buffer_;
     std::string write_buffer_;
     bool force_color_reset_ = false;
+    bool has_active_color_ = false;
+    uint8_t active_fg_r_ = 0, active_fg_g_ = 0, active_fg_b_ = 0;
+    uint8_t active_bg_r_ = 0, active_bg_g_ = 0, active_bg_b_ = 0;
 
     void append_utf8(uint32_t cp);
     void append_cursor_move(int row, int col);

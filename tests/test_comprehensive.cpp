@@ -1,5 +1,5 @@
 #include <iostream>
-#include <cassert>
+#include "test_assert.hpp"
 #include <fstream>
 #include <cmath>
 #include <vector>
@@ -42,7 +42,7 @@ TEST(temporal_bounds_checking) {
     smoother.initialize(2, 2);
     
     float val = smoother.smooth_luminance(0, 0.5f);
-    assert(std::abs(val - 0.5f) < 0.001f);
+    ASCII_TEST_ASSERT(std::abs(val - 0.5f) < 0.001f);
     
     bool threw = false;
     try {
@@ -50,7 +50,7 @@ TEST(temporal_bounds_checking) {
     } catch (const std::out_of_range&) {
         threw = true;
     }
-    assert(threw && "Should throw on out of bounds index");
+    ASCII_TEST_ASSERT(threw && "Should throw on out of bounds index");
     
     threw = false;
     try {
@@ -58,7 +58,7 @@ TEST(temporal_bounds_checking) {
     } catch (const std::out_of_range&) {
         threw = true;
     }
-    assert(threw && "Should throw on negative index");
+    ASCII_TEST_ASSERT(threw && "Should throw on negative index");
 }
 
 TEST(temporal_smoothing_formula) {
@@ -69,13 +69,13 @@ TEST(temporal_smoothing_formula) {
     smoother.initialize(1, 1);
     
     float v1 = smoother.smooth_luminance(0, 1.0f);
-    assert(std::abs(v1 - 1.0f) < 0.001f);
+    ASCII_TEST_ASSERT(std::abs(v1 - 1.0f) < 0.001f);
     
     float v2 = smoother.smooth_luminance(0, 0.0f);
-    assert(std::abs(v2 - 0.5f) < 0.001f);
+    ASCII_TEST_ASSERT(std::abs(v2 - 0.5f) < 0.001f);
     
     float v3 = smoother.smooth_luminance(0, 0.0f);
-    assert(std::abs(v3 - 0.25f) < 0.001f);
+    ASCII_TEST_ASSERT(std::abs(v3 - 0.25f) < 0.001f);
 }
 
 TEST(temporal_hysteresis) {
@@ -88,10 +88,10 @@ TEST(temporal_hysteresis) {
     
     smoother.update_glyph(0, 65, 0.5f);
     
-    assert(!smoother.should_change_glyph(0, 65, 0.6f));
-    assert(!smoother.should_change_glyph(0, 66, 0.5f));
-    assert(!smoother.should_change_glyph(0, 66, 0.6f));
-    assert(smoother.should_change_glyph(0, 66, 0.8f));
+    ASCII_TEST_ASSERT(!smoother.should_change_glyph(0, 65, 0.6f));
+    ASCII_TEST_ASSERT(!smoother.should_change_glyph(0, 66, 0.5f));
+    ASCII_TEST_ASSERT(!smoother.should_change_glyph(0, 66, 0.6f));
+    ASCII_TEST_ASSERT(smoother.should_change_glyph(0, 66, 0.8f));
 }
 
 TEST(edge_detector_bounds) {
@@ -112,9 +112,9 @@ TEST(edge_detector_bounds) {
     
     auto edges = detector.detect(small);
     
-    assert(!edges.magnitude.empty());
-    assert(edges.magnitude.width() == 3);
-    assert(edges.magnitude.height() == 3);
+    ASCII_TEST_ASSERT(!edges.magnitude.empty());
+    ASCII_TEST_ASSERT(edges.magnitude.width() == 3);
+    ASCII_TEST_ASSERT(edges.magnitude.height() == 3);
 }
 
 TEST(edge_detector_gradient) {
@@ -128,11 +128,11 @@ TEST(edge_detector_gradient) {
     EdgeDetector detector;
     auto grad = detector.compute_gradients(img);
     
-    assert(!grad.gx.empty());
-    assert(!grad.gy.empty());
+    ASCII_TEST_ASSERT(!grad.gx.empty());
+    ASCII_TEST_ASSERT(!grad.gy.empty());
     
     float gx_center = grad.gx.get(5, 5);
-    assert(gx_center > 0);
+    ASCII_TEST_ASSERT(gx_center > 0);
 }
 
 TEST(cell_stats_computation) {
@@ -156,22 +156,22 @@ TEST(cell_stats_computation) {
     
     auto stats = agg.compute(lum, edges);
     
-    assert(stats.size() == 2);
-    assert(agg.grid_cols(16) == 2);
-    assert(agg.grid_rows(16) == 1);
+    ASCII_TEST_ASSERT(stats.size() == 2);
+    ASCII_TEST_ASSERT(agg.grid_cols(16) == 2);
+    ASCII_TEST_ASSERT(agg.grid_rows(16) == 1);
 }
 
 TEST(font_loader_invalid_paths) {
     FontLoader loader;
     
     auto result = loader.load("missing_font_for_test.ttf");
-    assert(!result.success());
+    ASCII_TEST_ASSERT(!result.success());
     
     result = loader.load(".");
-    assert(!result.success());
+    ASCII_TEST_ASSERT(!result.success());
     
     result = loader.load(std::string("missing\0.ttf", 12));
-    assert(!result.success());
+    ASCII_TEST_ASSERT(!result.success());
 }
 
 TEST(font_loader_invalid_data) {
@@ -179,172 +179,172 @@ TEST(font_loader_invalid_data) {
     
     uint8_t tiny_data[] = {0x00, 0x01, 0x00, 0x00};
     auto result = loader.load_from_memory(tiny_data, 4);
-    assert(!result.success());
+    ASCII_TEST_ASSERT(!result.success());
     
     uint8_t invalid_sig[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 
                               0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     result = loader.load_from_memory(invalid_sig, 13);
-    assert(!result.success());
+    ASCII_TEST_ASSERT(!result.success());
 }
 
 TEST(utf8_validation_valid) {
     std::string basic = "Hello World!";
     auto cps = CharSet::to_codepoints(basic);
-    assert(cps.size() == 12);
-    assert(cps[0] == 'H');
-    assert(cps[11] == '!');
+    ASCII_TEST_ASSERT(cps.size() == 12);
+    ASCII_TEST_ASSERT(cps[0] == 'H');
+    ASCII_TEST_ASSERT(cps[11] == '!');
     
     std::string unicode = "\xC3\xA9";
     cps = CharSet::to_codepoints(unicode);
-    assert(cps.size() == 1);
-    assert(cps[0] == 0xE9);
+    ASCII_TEST_ASSERT(cps.size() == 1);
+    ASCII_TEST_ASSERT(cps[0] == 0xE9);
 }
 
 TEST(utf8_validation_invalid) {
     std::string invalid = "abc\xFFxyz";
     auto cps = CharSet::to_codepoints(invalid);
-    assert(cps.size() == 3 || cps.size() == 6);
+    ASCII_TEST_ASSERT(cps.size() == 3 || cps.size() == 6);
     
     std::string truncated = "abc\xC2";
     cps = CharSet::to_codepoints(truncated);
-    assert(cps.size() >= 3);
+    ASCII_TEST_ASSERT(cps.size() >= 3);
 }
 
 TEST(utf8_surrogate_rejection) {
     uint8_t surrogate_bytes[] = {0xED, 0xA0, 0x80};
     std::string surrogate(reinterpret_cast<char*>(surrogate_bytes), 3);
     auto cps = CharSet::to_codepoints(surrogate);
-    assert(cps.empty() || cps[0] < 0xD800 || cps[0] > 0xDFFF);
+    ASCII_TEST_ASSERT(cps.empty() || cps[0] < 0xD800 || cps[0] > 0xDFFF);
 }
 
 TEST(char_sets_available) {
     auto basic = CharSet::get_set("basic");
-    assert(!basic.empty());
-    assert(std::find(basic.begin(), basic.end(), static_cast<uint32_t>(' ')) != basic.end());
+    ASCII_TEST_ASSERT(!basic.empty());
+    ASCII_TEST_ASSERT(std::find(basic.begin(), basic.end(), static_cast<uint32_t>(' ')) != basic.end());
 
     auto traditional = CharSet::get_set("traditional");
-    assert(traditional == CharSet::to_codepoints(" .:-=+*#%@"));
+    ASCII_TEST_ASSERT(traditional == CharSet::to_codepoints(" .:-=+*#%@"));
     
     auto blocks = CharSet::get_set("blocks");
-    assert(!blocks.empty());
+    ASCII_TEST_ASSERT(!blocks.empty());
     
     auto line_art = CharSet::get_set("line-art");
-    assert(!line_art.empty());
+    ASCII_TEST_ASSERT(!line_art.empty());
     
     auto unknown = CharSet::get_set("unknown");
-    assert(!unknown.empty());
+    ASCII_TEST_ASSERT(!unknown.empty());
 }
 
 TEST(color_mapper_modes) {
     ColorMapper mapper(ColorMode::None);
     auto c = mapper.map(255, 0, 0);
-    assert(c.r == 128 && c.g == 128 && c.b == 128);
+    ASCII_TEST_ASSERT(c.r == 128 && c.g == 128 && c.b == 128);
     
     mapper.set_mode(ColorMode::Truecolor);
     c = mapper.map(255, 128, 64);
-    assert(c.r == 255 && c.g == 128 && c.b == 64);
+    ASCII_TEST_ASSERT(c.r == 255 && c.g == 128 && c.b == 64);
     
     c = mapper.map_luminance(0.5f);
-    assert(std::abs(c.r - 128) <= 1);
+    ASCII_TEST_ASSERT(std::abs(c.r - 128) <= 1);
     
     c = mapper.map_rgb(1.0f, 0.0f, 0.0f);
-    assert(c.r == 255 && c.g == 0 && c.b == 0);
+    ASCII_TEST_ASSERT(c.r == 255 && c.g == 0 && c.b == 0);
     
     c = mapper.map_rgb(0.5f, 0.5f, 0.5f);
-    assert(std::abs(c.r - 128) <= 1);
+    ASCII_TEST_ASSERT(std::abs(c.r - 128) <= 1);
 }
 
 TEST(color_mapper_hsv) {
     HSV black = ColorMapper::rgb_to_hsv(0.0f, 0.0f, 0.0f);
-    assert(black.v == 0.0f);
+    ASCII_TEST_ASSERT(black.v == 0.0f);
     
     HSV white = ColorMapper::rgb_to_hsv(1.0f, 1.0f, 1.0f);
-    assert(std::abs(white.v - 1.0f) < 0.001f);
-    assert(std::abs(white.s - 0.0f) < 0.001f);
+    ASCII_TEST_ASSERT(std::abs(white.v - 1.0f) < 0.001f);
+    ASCII_TEST_ASSERT(std::abs(white.s - 0.0f) < 0.001f);
     
     HSV red = ColorMapper::rgb_to_hsv(1.0f, 0.0f, 0.0f);
-    assert(std::abs(red.h - 0.0f) < 0.001f || std::abs(red.h - 360.0f) < 0.001f);
-    assert(std::abs(red.s - 1.0f) < 0.001f);
+    ASCII_TEST_ASSERT(std::abs(red.h - 0.0f) < 0.001f || std::abs(red.h - 360.0f) < 0.001f);
+    ASCII_TEST_ASSERT(std::abs(red.s - 1.0f) < 0.001f);
     
     HSV green = ColorMapper::rgb_to_hsv(0.0f, 1.0f, 0.0f);
-    assert(std::abs(green.h - 120.0f) < 1.0f);
+    ASCII_TEST_ASSERT(std::abs(green.h - 120.0f) < 1.0f);
     
     HSV blue = ColorMapper::rgb_to_hsv(0.0f, 0.0f, 1.0f);
-    assert(std::abs(blue.h - 240.0f) < 1.0f);
+    ASCII_TEST_ASSERT(std::abs(blue.h - 240.0f) < 1.0f);
     
     uint8_t r, g, b;
     ColorMapper::hsv_to_rgb(0.0f, 1.0f, 1.0f, r, g, b);
-    assert(r == 255 && g == 0 && b == 0);
+    ASCII_TEST_ASSERT(r == 255 && g == 0 && b == 0);
     
     ColorMapper::hsv_to_rgb(120.0f, 1.0f, 1.0f, r, g, b);
-    assert(r == 0 && g == 255 && b == 0);
+    ASCII_TEST_ASSERT(r == 0 && g == 255 && b == 0);
 }
 
 TEST(terminal_rgb_to_256) {
     uint8_t idx = Terminal::rgb_to_256(0, 0, 0);
-    assert(idx == 0);
+    ASCII_TEST_ASSERT(idx == 0);
     
     idx = Terminal::rgb_to_256(255, 255, 255);
-    assert(idx == 15);
+    ASCII_TEST_ASSERT(idx == 15);
     
     idx = Terminal::rgb_to_256(128, 128, 128);
-    assert(idx == 8);
+    ASCII_TEST_ASSERT(idx == 8);
     
     idx = Terminal::rgb_to_256(255, 0, 0);
-    assert(idx == 9);
+    ASCII_TEST_ASSERT(idx == 9);
 }
 
 TEST(terminal_rgb_to_16) {
     uint8_t idx = Terminal::rgb_to_16(0, 0, 0);
-    assert(idx == 0);
+    ASCII_TEST_ASSERT(idx == 0);
     
     idx = Terminal::rgb_to_16(255, 255, 255);
-    assert(idx == 15);
+    ASCII_TEST_ASSERT(idx == 15);
     
     idx = Terminal::rgb_to_16(255, 0, 0);
-    assert(idx == 9);
+    ASCII_TEST_ASSERT(idx == 9);
 }
 
 TEST(types_framebuffer) {
     FrameBuffer fb(10, 10);
-    assert(fb.width() == 10);
-    assert(fb.height() == 10);
-    assert(!fb.empty());
+    ASCII_TEST_ASSERT(fb.width() == 10);
+    ASCII_TEST_ASSERT(fb.height() == 10);
+    ASCII_TEST_ASSERT(!fb.empty());
     
     fb.set_pixel(5, 5, Color(255, 128, 64));
     Color c = fb.get_pixel(5, 5);
-    assert(c.r == 255 && c.g == 128 && c.b == 64);
+    ASCII_TEST_ASSERT(c.r == 255 && c.g == 128 && c.b == 64);
     
     Color oob = fb.get_pixel(100, 100);
-    assert(oob.r == 0 && oob.g == 0 && oob.b == 0);
+    ASCII_TEST_ASSERT(oob.r == 0 && oob.g == 0 && oob.b == 0);
 }
 
 TEST(types_float_image) {
     FloatImage img(10, 10);
-    assert(img.width() == 10);
-    assert(img.height() == 10);
+    ASCII_TEST_ASSERT(img.width() == 10);
+    ASCII_TEST_ASSERT(img.height() == 10);
     
     img.set(5, 5, 0.75f);
-    assert(std::abs(img.get(5, 5) - 0.75f) < 0.001f);
+    ASCII_TEST_ASSERT(std::abs(img.get(5, 5) - 0.75f) < 0.001f);
     
     float clamped = img.get_clamped(100, 100);
-    assert(clamped >= 0.0f && clamped <= 1.0f);
+    ASCII_TEST_ASSERT(clamped >= 0.0f && clamped <= 1.0f);
     
-    assert(img.get(-1, -1) == 0.0f);
+    ASCII_TEST_ASSERT(img.get(-1, -1) == 0.0f);
 }
 
 TEST(types_color_luminance) {
     Color white(255, 255, 255);
-    assert(std::abs(white.luminance() - 1.0f) < 0.001f);
+    ASCII_TEST_ASSERT(std::abs(white.luminance() - 1.0f) < 0.001f);
     
     Color black(0, 0, 0);
-    assert(std::abs(black.luminance() - 0.0f) < 0.001f);
+    ASCII_TEST_ASSERT(std::abs(black.luminance() - 0.0f) < 0.001f);
     
     Color green(0, 255, 0);
-    assert(green.luminance() > 0.5f);
+    ASCII_TEST_ASSERT(green.luminance() > 0.5f);
     
     Color blue(0, 0, 255);
-    assert(blue.luminance() < 0.2f);
+    ASCII_TEST_ASSERT(blue.luminance() < 0.2f);
 }
 
 TEST(edge_detector_nms) {
@@ -355,8 +355,8 @@ TEST(edge_detector_nms) {
     
     auto nms = EdgeDetector::non_maximum_suppression(mag, orient);
     
-    assert(nms.width() == 10);
-    assert(nms.height() == 10);
+    ASCII_TEST_ASSERT(nms.width() == 10);
+    ASCII_TEST_ASSERT(nms.height() == 10);
 }
 
 TEST(edge_detector_hysteresis) {
@@ -370,7 +370,7 @@ TEST(edge_detector_hysteresis) {
     
     auto mask = EdgeDetector::hysteresis_threshold(mag, 5, 5, 0.3f, 0.7f);
     
-    assert(mask.size() == 25);
+    ASCII_TEST_ASSERT(mask.size() == 25);
 }
 
 TEST(glyph_stats_similarity) {
@@ -381,11 +381,11 @@ TEST(glyph_stats_similarity) {
     s2.orientation_hist = {0.1f, 0.2f, 0.3f, 0.2f, 0.1f, 0.05f, 0.03f, 0.02f};
     
     float sim = s1.orientation_similarity(s2.orientation_hist);
-    assert(std::abs(sim - 1.0f) < 0.001f);
+    ASCII_TEST_ASSERT(std::abs(sim - 1.0f) < 0.001f);
     
     s2.orientation_hist = {0.3f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f};
     sim = s1.orientation_similarity(s2.orientation_hist);
-    assert(sim < 1.0f);
+    ASCII_TEST_ASSERT(sim < 1.0f);
 }
 
 TEST(glyph_stats_edge_detection) {
@@ -393,10 +393,10 @@ TEST(glyph_stats_edge_detection) {
     s.brightness = 0.5f;
     s.orientation_hist = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     
-    assert(!s.is_good_edge_glyph());
+    ASCII_TEST_ASSERT(!s.is_good_edge_glyph());
     
     s.orientation_hist = {0.1f, 0.7f, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f};
-    assert(s.is_good_edge_glyph());
+    ASCII_TEST_ASSERT(s.is_good_edge_glyph());
 }
 
 TEST(simple_orientation_mode) {
@@ -407,27 +407,27 @@ TEST(simple_orientation_mode) {
     CharSelector selector(cfg);
     
     auto sel = selector.select_edge_simple(0.0f);
-    assert(sel.codepoint == static_cast<uint32_t>('|'));
+    ASCII_TEST_ASSERT(sel.codepoint == static_cast<uint32_t>('|'));
     
     sel = selector.select_edge_simple(kPi / 2.0f);
-    assert(sel.codepoint == static_cast<uint32_t>('-'));
+    ASCII_TEST_ASSERT(sel.codepoint == static_cast<uint32_t>('-'));
     
     sel = selector.select_edge_simple(kPi / 4.0f);
-    assert(sel.codepoint == static_cast<uint32_t>('\\'));
+    ASCII_TEST_ASSERT(sel.codepoint == static_cast<uint32_t>('\\'));
     
     sel = selector.select_edge_simple(-kPi / 4.0f);
-    assert(sel.codepoint == static_cast<uint32_t>('/'));
+    ASCII_TEST_ASSERT(sel.codepoint == static_cast<uint32_t>('/'));
 }
 
 TEST(result_type) {
     Result ok = Result::ok();
-    assert(ok.success());
-    assert(!ok.failure());
+    ASCII_TEST_ASSERT(ok.success());
+    ASCII_TEST_ASSERT(!ok.failure());
     
     Result fail = Result::fail(ErrorCode::FILE_NOT_FOUND, "test error");
-    assert(!fail.success());
-    assert(fail.failure());
-    assert(fail.message == "test error");
+    ASCII_TEST_ASSERT(!fail.success());
+    ASCII_TEST_ASSERT(fail.failure());
+    ASCII_TEST_ASSERT(fail.message == "test error");
 }
 
 TEST(size_type) {
@@ -435,9 +435,9 @@ TEST(size_type) {
     Size s2{10, 20};
     Size s3{5, 30};
     
-    assert(s1 == s2);
-    assert(s1 != s3);
-    assert(s1.area() == 200);
+    ASCII_TEST_ASSERT(s1 == s2);
+    ASCII_TEST_ASSERT(s1 != s3);
+    ASCII_TEST_ASSERT(s1.area() == 200);
 }
 
 TEST(temporal_invalid_geometry) {
@@ -446,9 +446,9 @@ TEST(temporal_invalid_geometry) {
     bool rejected = false;
     try { smoother.initialize(-1, -1); }
     catch (const std::invalid_argument&) { rejected = true; }
-    assert(rejected);
+    ASCII_TEST_ASSERT(rejected);
     smoother.reset();
-    assert(smoother.frame_state().size() == 4);
+    ASCII_TEST_ASSERT(smoother.frame_state().size() == 4);
 }
 
 TEST(float_image_from_rgba) {
@@ -461,15 +461,15 @@ TEST(float_image_from_rgba) {
     
     auto img = FloatImage::from_rgba(rgba, 2, 2);
     
-    assert(img.width() == 2);
-    assert(img.height() == 2);
+    ASCII_TEST_ASSERT(img.width() == 2);
+    ASCII_TEST_ASSERT(img.height() == 2);
     
     float r_lum = img.get(0, 0);
     float g_lum = img.get(1, 0);
     float b_lum = img.get(0, 1);
     
-    assert(g_lum > r_lum);
-    assert(g_lum > b_lum);
+    ASCII_TEST_ASSERT(g_lum > r_lum);
+    ASCII_TEST_ASSERT(g_lum > b_lum);
 }
 
 int main() {

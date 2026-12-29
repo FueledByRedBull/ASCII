@@ -94,6 +94,7 @@ struct ConfigSelector {
     bool enable_frequency_matching = true;
     bool enable_gabor_texture = true;
     bool use_simple_orientation = false;
+    bool invert = false;
 };
 
 struct ConfigColor {

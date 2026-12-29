@@ -1,5 +1,5 @@
 #include <iostream>
-#include <cassert>
+#include "test_assert.hpp"
 #include <filesystem>
 #include <cmath>
 
@@ -41,12 +41,12 @@ TEST(pipeline_target_dimensions_fit) {
     Pipeline pipeline(cfg);
     auto result = pipeline.process(frame);
     
-    assert(result.luminance.width() == 40 * 8);
-    assert(result.luminance.height() == 20 * 16);
-    assert(result.color_buffer.width() == result.luminance.width());
-    assert(result.color_buffer.height() == result.luminance.height());
-    assert(result.grid_cols == 40);
-    assert(result.grid_rows == 20);
+    ASCII_TEST_ASSERT(result.luminance.width() == 40 * 8);
+    ASCII_TEST_ASSERT(result.luminance.height() == 20 * 16);
+    ASCII_TEST_ASSERT(result.color_buffer.width() == result.luminance.width());
+    ASCII_TEST_ASSERT(result.color_buffer.height() == result.luminance.height());
+    ASCII_TEST_ASSERT(result.grid_cols == 40);
+    ASCII_TEST_ASSERT(result.grid_rows == 20);
 }
 
 TEST(pipeline_target_dimensions_fill) {
@@ -62,20 +62,20 @@ TEST(pipeline_target_dimensions_fill) {
     Pipeline pipeline(cfg);
     auto result = pipeline.process(frame);
     
-    assert(result.luminance.width() == 80 * 8);
-    assert(result.luminance.height() == 24 * 16);
-    assert(result.color_buffer.width() == result.luminance.width());
-    assert(result.color_buffer.height() == result.luminance.height());
-    assert(result.grid_cols == 80);
-    assert(result.grid_rows == 24);
+    ASCII_TEST_ASSERT(result.luminance.width() == 80 * 8);
+    ASCII_TEST_ASSERT(result.luminance.height() == 24 * 16);
+    ASCII_TEST_ASSERT(result.color_buffer.width() == result.luminance.width());
+    ASCII_TEST_ASSERT(result.color_buffer.height() == result.luminance.height());
+    ASCII_TEST_ASSERT(result.grid_cols == 80);
+    ASCII_TEST_ASSERT(result.grid_rows == 24);
 }
 
 TEST(frame_source_factory_extended_types) {
     auto pipe = create_source("pipe:16x8:rgb");
-    assert(dynamic_cast<PipeSource*>(pipe.get()) != nullptr);
+    ASCII_TEST_ASSERT(dynamic_cast<PipeSource*>(pipe.get()) != nullptr);
     
     auto sequence = create_source("frames/*.png");
-    assert(dynamic_cast<ImageSequenceSource*>(sequence.get()) != nullptr);
+    ASCII_TEST_ASSERT(dynamic_cast<ImageSequenceSource*>(sequence.get()) != nullptr);
 }
 
 TEST(image_sequence_source_reading) {
@@ -90,32 +90,32 @@ TEST(image_sequence_source_reading) {
     
     ImageSequenceSource source;
     bool opened = source.open((dir / "*.png").string());
-    assert(opened);
-    assert(source.is_open());
-    assert(source.frame_size().width == 8);
-    assert(source.frame_size().height == 8);
+    ASCII_TEST_ASSERT(opened);
+    ASCII_TEST_ASSERT(source.is_open());
+    ASCII_TEST_ASSERT(source.frame_size().width == 8);
+    ASCII_TEST_ASSERT(source.frame_size().height == 8);
     
     FrameBuffer out;
-    assert(source.read(out));
-    assert(out.width() == 8 && out.height() == 8);
+    ASCII_TEST_ASSERT(source.read(out));
+    ASCII_TEST_ASSERT(out.width() == 8 && out.height() == 8);
     
-    assert(source.read(out));
-    assert(!source.read(out));
+    ASCII_TEST_ASSERT(source.read(out));
+    ASCII_TEST_ASSERT(!source.read(out));
     
     fs::remove_all(dir);
 }
 
 TEST(pipe_source_uri_parsing) {
     PipeSource source;
-    assert(source.open("pipe:4x2:rgba:25"));
-    assert(source.is_open());
+    ASCII_TEST_ASSERT(source.open("pipe:4x2:rgba:25"));
+    ASCII_TEST_ASSERT(source.is_open());
     Size s = source.frame_size();
-    assert(s.width == 4);
-    assert(s.height == 2);
-    assert(std::abs(source.fps() - 25.0) < 0.001);
+    ASCII_TEST_ASSERT(s.width == 4);
+    ASCII_TEST_ASSERT(s.height == 2);
+    ASCII_TEST_ASSERT(std::abs(source.fps() - 25.0) < 0.001);
     
     PipeSource invalid;
-    assert(!invalid.open("pipe:bad"));
+    ASCII_TEST_ASSERT(!invalid.open("pipe:bad"));
 }
 
 int main() {

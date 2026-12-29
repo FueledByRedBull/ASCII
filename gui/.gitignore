@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Visual check scratch artifacts
+.taste-skill/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log

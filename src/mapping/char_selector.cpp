@@ -1,9 +1,22 @@
 #include "char_selector.hpp"
+#include "core/color_space.hpp"
 #include <cmath>
 #include <algorithm>
 #include <numeric>
 
 namespace ascii {
+
+namespace {
+
+float perceptual_ramp_position(float linear_luminance, bool invert) {
+    const float clamped = std::isfinite(linear_luminance)
+        ? std::clamp(linear_luminance, 0.0f, 1.0f)
+        : 0.0f;
+    const float perceptual = ColorSpace::linear_to_srgb(clamped) / 255.0f;
+    return invert ? (1.0f - perceptual) : perceptual;
+}
+
+}  // namespace
 
 CharSelector::CharSelector(const Config& config) : config_(config) {}
 
@@ -76,17 +89,37 @@ float CharSelector::compute_loss(const CellStats& cell, const GlyphStats& glyph)
 
 float CharSelector::compute_loss_for_glyph(const CellStats& cell, uint32_t glyph) const {
     if (!cache_ || glyph == 0) return 1.0f;
+    if (config_.use_brightness_ramp) {
+        const auto& sorted = cache_->get_by_brightness();
+        if (sorted.empty()) return 1.0f;
+        const auto it = std::find(sorted.begin(), sorted.end(), glyph);
+        if (it == sorted.end()) return 1.0f;
+        const size_t idx = static_cast<size_t>(it - sorted.begin());
+        const size_t max_idx = sorted.size() - 1;
+        const float rank_norm = max_idx > 0
+            ? static_cast<float>(idx) / static_cast<float>(max_idx)
+            : 0.0f;
+        const float t = perceptual_ramp_position(cell.mean_luminance, config_.invert_brightness);
+        return std::abs(t - rank_norm);
+    }
     const auto* stats = cache_->get_stats(glyph);
     if (!stats) return 1.0f;
-    if (config_.use_unified_loss) return compute_loss(cell, *stats);
-    if (cell.is_edge_cell && config_.use_simple_orientation) {
-        return glyph == select_edge_simple(cell.cell_orientation).codepoint ? 0.0f : 1.0f;
+    CellStats effective_cell = cell;
+    if (config_.invert_brightness) {
+        const float clamped = std::isfinite(effective_cell.mean_luminance)
+            ? std::clamp(effective_cell.mean_luminance, 0.0f, 1.0f)
+            : 0.0f;
+        effective_cell.mean_luminance = 1.0f - clamped;
     }
-    if (cell.is_edge_cell && config_.use_orientation_matching && !cache_->get_edge_glyphs().empty()) {
+    if (config_.use_unified_loss) return compute_loss(effective_cell, *stats);
+    if (effective_cell.is_edge_cell && config_.use_simple_orientation) {
+        return glyph == select_edge_simple(effective_cell.cell_orientation).codepoint ? 0.0f : 1.0f;
+    }
+    if (effective_cell.is_edge_cell && config_.use_orientation_matching && !cache_->get_edge_glyphs().empty()) {
         return 1.0f - stats->orientation_similarity(
-            compute_orientation_hist(cell.cell_orientation, config_.orientation_bins));
+            compute_orientation_hist(effective_cell.cell_orientation, config_.orientation_bins));
     }
-    return std::abs(cell.mean_luminance - stats->brightness);
+    return std::abs(effective_cell.mean_luminance - stats->brightness);
 }
 
 float CharSelector::compute_transition_cost(uint32_t from_glyph, uint32_t to_glyph) const {
@@ -212,23 +245,54 @@ CharSelector::Selection CharSelector::select_unified(const CellStats& stats, uin
     return {best_glyph, score, best_data_loss};
 }
 
+CharSelector::Selection CharSelector::select_ramp(float linear_luminance) const {
+    if (!cache_) return {static_cast<uint32_t>(' '), 0.0f, 1.0f};
+
+    const auto& sorted = cache_->get_by_brightness();
+    if (sorted.empty()) return {static_cast<uint32_t>(' '), 0.0f, 1.0f};
+
+    const float t = perceptual_ramp_position(linear_luminance, config_.invert_brightness);
+    const size_t max_idx = sorted.size() - 1;
+    const size_t idx = std::min(
+        static_cast<size_t>(std::lround(t * static_cast<float>(max_idx))),
+        max_idx);
+    const float rank_norm = max_idx > 0
+        ? static_cast<float>(idx) / static_cast<float>(max_idx)
+        : 0.0f;
+    const float loss = std::abs(t - rank_norm);
+    const float score = 1.0f - std::min(loss, 1.0f);
+    return {sorted[idx], score, loss};
+}
+
 CharSelector::Selection CharSelector::select(const CellStats& stats, const TemporalSmoother& smoother, int idx) {
+    if (config_.use_brightness_ramp) {
+        return select_ramp(stats.mean_luminance);
+    }
+
+    CellStats effective_stats = stats;
+    if (config_.invert_brightness) {
+        const float clamped = std::isfinite(effective_stats.mean_luminance)
+            ? std::clamp(effective_stats.mean_luminance, 0.0f, 1.0f)
+            : 0.0f;
+        effective_stats.mean_luminance = 1.0f - clamped;
+    }
+
     if (config_.use_unified_loss) {
         uint32_t prev_glyph = 0;
         if (idx >= 0 && static_cast<size_t>(idx) < smoother.frame_state().size()) {
             prev_glyph = smoother.reference_glyph(idx);
         }
-        return select_unified(stats, prev_glyph);
+        return select_unified(effective_stats, prev_glyph);
     }
     
-    if (stats.is_edge_cell) {
+    if (effective_stats.is_edge_cell) {
         if (config_.use_simple_orientation) {
-            return select_edge_simple(stats.cell_orientation);
+            return select_edge_simple(effective_stats.cell_orientation);
         } else if (config_.use_orientation_matching && cache_ && !cache_->get_edge_glyphs().empty()) {
-            return select_edge(stats.cell_orientation);
+            return select_edge(effective_stats.cell_orientation);
         }
     }
-    return select_fill(stats.mean_luminance);
+    return select_fill(effective_stats.mean_luminance);
 }
 
 CharSelector::Selection CharSelector::select_fill(float luminance) {

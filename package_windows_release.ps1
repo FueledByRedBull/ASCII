@@ -31,7 +31,7 @@ ASCII Engine $Version - Windows x64 runtime notes
 Baseline: Windows 10/11 x64, MSVC Release build, OpenCV OFF, AVX2 OFF.
 Bundled runtime libraries: SDL2, FFmpeg, and zstd DLLs copied from the verified build tree.
 The executable processes local files only and does not use machine-learning services.
-PNG still-image output is intentionally unsupported in this baseline; use JPG, JPEG, or BMP.
+Native zero-dependency PNG still-image export is supported alongside JPG, JPEG, and BMP.
 
 Run: .\ascii-engine.exe --help
 "@

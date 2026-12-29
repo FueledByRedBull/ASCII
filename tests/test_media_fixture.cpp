@@ -8,7 +8,9 @@
 
 #include "../src/core/frame_source.hpp"
 #include "../src/core/replay.hpp"
+#include "../src/render/png_writer.hpp"
 #include "../src/render/video_encoder.hpp"
+#include <stb_image.h>
 
 using namespace ascii;
 
@@ -85,6 +87,227 @@ bool verify_image(const std::filesystem::path& path) {
            !frame.empty() && source.read_next(frame) == FrameReadStatus::End;
 }
 
+bool verify_image_size(const std::filesystem::path& path, int expected_width, int expected_height) {
+    ImageSource source;
+    if (!source.open(path.string())) {
+        std::cerr << "Failed to open image: " << path << "\n";
+        return false;
+    }
+    FrameBuffer frame;
+    if (source.read_next(frame) != FrameReadStatus::Frame || frame.empty()) {
+        std::cerr << "Failed to decode image: " << path << "\n";
+        return false;
+    }
+    if (frame.width() != expected_width || frame.height() != expected_height) {
+        std::cerr << "Unexpected image dimensions: expected " << expected_width << "x" << expected_height
+                  << ", got " << frame.width() << "x" << frame.height() << "\n";
+        return false;
+    }
+    return source.read_next(frame) == FrameReadStatus::End;
+}
+
+bool verify_png_atomic(const std::filesystem::path& base_path) {
+    std::error_code ec;
+    const auto dir = base_path.parent_path();
+
+    // 1. Standalone RGB & RGBA round-trip including multi-block (>65535 raw bytes) and 1x1.
+    for (const auto size : {Size{1, 1}, Size{200, 120}}) {
+        for (bool include_alpha : {false, true}) {
+            FrameBuffer original(size.width, size.height);
+            for (int y = 0; y < size.height; ++y) {
+                for (int x = 0; x < size.width; ++x) {
+                    const uint8_t a = include_alpha
+                        ? static_cast<uint8_t>((x * 5 + y * 13) % 256)
+                        : 255u;
+                    original.set_pixel(x, y, Color(
+                        static_cast<uint8_t>((x * 7 + y * 3) % 256),
+                        static_cast<uint8_t>((x * 11 + y * 5) % 256),
+                        static_cast<uint8_t>((x * 17 + y * 19) % 256),
+                        a));
+                }
+            }
+            const auto out_path = base_path.string() + "." +
+                std::to_string(size.width) + "x" + std::to_string(size.height) +
+                (include_alpha ? ".rgba.png" : ".rgb.png");
+            std::filesystem::remove(out_path, ec);
+            std::string err;
+            if (!write_png_file(out_path, original, include_alpha, &err)) {
+                std::cerr << "write_png_file failed: " << err << "\n";
+                return false;
+            }
+            if (include_alpha) {
+                int rw = 0, rh = 0, rc = 0;
+                stbi_uc* rgba = stbi_load(out_path.c_str(), &rw, &rh, &rc, 4);
+                const bool ok = rgba && rw == size.width && rh == size.height && rc == 4 &&
+                    std::equal(original.data(), original.data() + original.byte_size(), rgba);
+                if (rgba) stbi_image_free(rgba);
+                if (!ok) {
+                    std::cerr << "RGBA PNG round-trip mismatch for " << out_path << "\n";
+                    return false;
+                }
+            } else {
+                ImageSource source;
+                FrameBuffer decoded;
+                if (!source.open(out_path) ||
+                    source.read_next(decoded) != FrameReadStatus::Frame ||
+                    decoded.size() != original.size() ||
+                    !std::equal(original.data(), original.data() + original.byte_size(), decoded.data()) ||
+                    source.read_next(decoded) != FrameReadStatus::End) {
+                    std::cerr << "RGB PNG round-trip mismatch for " << out_path << "\n";
+                    return false;
+                }
+            }
+            std::filesystem::remove(out_path, ec);
+        }
+    }
+
+    // 2. Unwritable path fails cleanly without empty/partial files.
+    const auto bad_path = dir / "missing_png_dir" / "out.png";
+    std::string err;
+    if (write_png_file(bad_path.string(), FrameBuffer(4, 4, Color(1, 2, 3)), false, &err) || err.empty()) {
+        std::cerr << "Expected write_png_file to fail on unwritable path\n";
+        return false;
+    }
+
+    // 3. VideoEncoder .png geometry resize and atomic preservation on abort / empty frame / empty close.
+    const auto sentinel_path = base_path;
+    {
+        std::ofstream output(sentinel_path, std::ios::binary | std::ios::trunc);
+        output << "existing png";
+    }
+    const std::string before = [&]() {
+        std::ifstream input(sentinel_path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input),
+                           std::istreambuf_iterator<char>());
+    }();
+
+    VideoEncoder::Config cfg;
+    cfg.width = 64;
+    cfg.height = 48;
+    cfg.fps = 12;
+    {
+        VideoEncoder encoder;
+        if (!encoder.open(sentinel_path.string(), cfg) ||
+            !encoder.is_open() ||
+            !encoder.write_frame(FrameBuffer(17, 13, Color(12, 34, 56)))) {
+            std::cerr << "VideoEncoder PNG write before abort failed: " << encoder.last_error() << "\n";
+            return false;
+        }
+        // Destroy without close() -> must preserve existing destination.
+    }
+    {
+        VideoEncoder encoder;
+        if (!encoder.open(sentinel_path.string(), cfg) ||
+            encoder.write_frame(FrameBuffer{}) ||
+            encoder.close()) {
+            std::cerr << "VideoEncoder PNG empty-frame failure did not fail cleanly\n";
+            return false;
+        }
+    }
+    {
+        VideoEncoder encoder;
+        if (!encoder.open(sentinel_path.string(), cfg) || encoder.close()) {
+            std::cerr << "VideoEncoder PNG close without frames did not fail\n";
+            return false;
+        }
+    }
+    {
+        std::ifstream input(sentinel_path, std::ios::binary);
+        const std::string after{std::istreambuf_iterator<char>(input),
+                                std::istreambuf_iterator<char>()};
+        if (after != before) {
+            std::cerr << "Failed/aborted PNG export modified existing destination\n";
+            return false;
+        }
+    }
+    // Check resized write succeeds and decodes at target geometry.
+    {
+        VideoEncoder encoder;
+        if (!encoder.open(sentinel_path.string(), cfg) ||
+            !encoder.write_frame(FrameBuffer(17, 13, Color(40, 120, 200))) ||
+            !encoder.last_frame_was_written()) {
+            std::cerr << "VideoEncoder PNG resized write failed: " << encoder.last_error() << "\n";
+            return false;
+        }
+        // Second frame on still PNG should be ignored cleanly with last_frame_was_written()==false.
+        if (!encoder.write_frame(FrameBuffer(17, 13, Color(200, 10, 10))) ||
+            encoder.last_frame_was_written()) {
+            std::cerr << "VideoEncoder PNG second frame was not skipped\n";
+            return false;
+        }
+        if (!encoder.close()) {
+            std::cerr << "VideoEncoder PNG close failed: " << encoder.last_error() << "\n";
+            return false;
+        }
+    }
+    if (!verify_image_size(sentinel_path, 64, 48)) {
+        return false;
+    }
+    std::filesystem::remove(sentinel_path, ec);
+    return true;
+}
+
+bool verify_webm_behavior(const std::filesystem::path& path) {
+    std::error_code ec;
+    const auto sentinel = std::string("existing webm");
+    {
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output << sentinel;
+    }
+
+    VideoEncoder::Config cfg;
+    cfg.width = 16;
+    cfg.height = 16;
+    cfg.fps = 12;
+    cfg.bitrate = 200000;
+    VideoEncoder encoder;
+    const bool opened = encoder.open(path.string(), cfg);
+    if (opened) {
+        for (int i = 0; i < 4; ++i) {
+            FrameBuffer frame(cfg.width, cfg.height,
+                Color(static_cast<uint8_t>(40 * i), 100, 180));
+            if (!encoder.write_frame(frame)) {
+                std::cerr << "WebM write failed: " << encoder.last_error() << "\n";
+                return false;
+            }
+        }
+        if (!encoder.close()) {
+            std::cerr << "WebM close failed: " << encoder.last_error() << "\n";
+            return false;
+        }
+        const bool ok = verify_video(path, 4, 12.0);
+        std::cout << "[WEBM] software encoder available; encode+decode "
+                  << (ok ? "verified" : "failed") << "\n";
+        std::filesystem::remove(path, ec);
+        return ok;
+    }
+
+    const std::string err = encoder.last_error();
+    std::ifstream input(path, std::ios::binary);
+    const std::string after{std::istreambuf_iterator<char>(input),
+                            std::istreambuf_iterator<char>()};
+    input.close();
+    if (after != sentinel) {
+        std::cerr << "Rejected WebM open modified existing destination\n";
+        return false;
+    }
+    if (err.empty() || (err.find("WebM") == std::string::npos && err.find("libvpx") == std::string::npos)) {
+        std::cerr << "Unexpected WebM rejection error message: " << err << "\n";
+        return false;
+    }
+    // Ensure no leftover .tmp-* files matching stem.
+    const std::string stem_prefix = path.stem().string() + ".tmp-";
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path(), ec)) {
+        if (entry.path().filename().string().rfind(stem_prefix, 0) == 0) {
+            std::cerr << "Leftover temporary WebM file: " << entry.path() << "\n";
+            return false;
+        }
+    }
+    std::cout << "[WEBM] no software encoder available; clean rejection verified: " << err << "\n";
+    std::filesystem::remove(path, ec);
+    return true;
+}
+
 bool verify_monochrome(const std::filesystem::path& path) {
     ImageSource source;
     FrameBuffer frame;
@@ -105,6 +328,68 @@ bool verify_monochrome(const std::filesystem::path& path) {
     }
     if (!visible) std::cerr << "Monochrome fixture contains no visible pixels\n";
     return visible && source.read_next(frame) == FrameReadStatus::End;
+}
+
+bool verify_classic_text(const std::filesystem::path& path) {
+    const std::string allowed = " .:-=+*#%@";
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        std::cerr << "Failed to open classic text file: " << path << "\n";
+        return false;
+    }
+    std::string content((std::istreambuf_iterator<char>(input)),
+                        std::istreambuf_iterator<char>());
+    if (content.empty()) {
+        std::cerr << "Classic text file is empty: " << path << "\n";
+        return false;
+    }
+    size_t glyph_count = 0;
+    for (char c : content) {
+        if (c == '\r' || c == '\n') continue;
+        if (allowed.find(c) == std::string::npos) {
+            std::cerr << "Unexpected character in classic text (code "
+                      << static_cast<int>(static_cast<unsigned char>(c)) << ")\n";
+            return false;
+        }
+        ++glyph_count;
+    }
+    return glyph_count > 0;
+}
+
+bool verify_classic_inverted(const std::filesystem::path& normal_path,
+                             const std::filesystem::path& inverted_path) {
+    const auto compute_mean_luma = [](const std::filesystem::path& path, double& mean_luma) {
+        ImageSource source;
+        FrameBuffer frame;
+        if (!source.open(path.string()) ||
+            source.read_next(frame) != FrameReadStatus::Frame ||
+            frame.empty()) {
+            std::cerr << "Failed to decode image: " << path << "\n";
+            return false;
+        }
+        double sum = 0.0;
+        const size_t pixels = static_cast<size_t>(frame.width()) * frame.height();
+        for (int y = 0; y < frame.height(); ++y) {
+            for (int x = 0; x < frame.width(); ++x) {
+                const auto p = frame.get_pixel(x, y);
+                sum += (static_cast<double>(p.r) + p.g + p.b) / 3.0;
+            }
+        }
+        mean_luma = pixels > 0 ? sum / static_cast<double>(pixels) : 0.0;
+        return source.read_next(frame) == FrameReadStatus::End;
+    };
+    double normal_luma = 0.0;
+    double inverted_luma = 0.0;
+    if (!compute_mean_luma(normal_path, normal_luma) ||
+        !compute_mean_luma(inverted_path, inverted_luma)) {
+        return false;
+    }
+    if (inverted_luma <= normal_luma || inverted_luma < 180.0) {
+        std::cerr << "Classic inverted polarity check failed: normal=" << normal_luma
+                  << ", inverted=" << inverted_luma << "\n";
+        return false;
+    }
+    return true;
 }
 
 bool verify_text_frames(const std::filesystem::path& base, int expected_frames) {
@@ -315,8 +600,18 @@ int main(int argc, char* argv[]) {
         ok = verify_video(path, std::stoi(argv[3]), std::stod(argv[4]));
     } else if (command == "verify-image" && argc == 3) {
         ok = verify_image(path);
+    } else if (command == "verify-image-size" && argc == 5) {
+        ok = verify_image_size(path, std::stoi(argv[3]), std::stoi(argv[4]));
+    } else if (command == "verify-png-atomic" && argc == 3) {
+        ok = verify_png_atomic(path);
+    } else if (command == "verify-webm-behavior" && argc == 3) {
+        ok = verify_webm_behavior(path);
     } else if (command == "verify-monochrome" && argc == 3) {
         ok = verify_monochrome(path);
+    } else if (command == "verify-classic-text" && argc == 3) {
+        ok = verify_classic_text(path);
+    } else if (command == "verify-classic-inverted" && argc == 4) {
+        ok = verify_classic_inverted(path, argv[3]);
     } else if (command == "verify-text" && argc == 4) {
         ok = verify_text_frames(path, std::stoi(argv[3]));
     } else if (command == "truncate" && argc == 4) {

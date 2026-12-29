@@ -1,4 +1,6 @@
 #include "video_encoder.hpp"
+#include "core/output_utils.hpp"
+#include "render/png_writer.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -27,34 +29,7 @@ namespace ascii {
 namespace {
 
 std::string temporary_video_path(const std::string& filename) {
-    const std::filesystem::path target(filename);
-    const auto nonce = std::chrono::high_resolution_clock::now().time_since_epoch().count();
-    return (target.parent_path() /
-        (target.stem().string() + ".tmp-" + std::to_string(nonce) + target.extension().string())).string();
-}
-
-bool replace_video_file(const std::string& temporary, const std::string& target) {
-#ifdef _WIN32
-    return MoveFileExA(temporary.c_str(), target.c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-    return std::rename(temporary.c_str(), target.c_str()) == 0;
-#endif
-}
-
-bool ends_with_ci(const std::string& value, const std::string& suffix) {
-    if (suffix.size() > value.size()) {
-        return false;
-    }
-    size_t offset = value.size() - suffix.size();
-    for (size_t i = 0; i < suffix.size(); ++i) {
-        unsigned char a = static_cast<unsigned char>(value[offset + i]);
-        unsigned char b = static_cast<unsigned char>(suffix[i]);
-        if (std::tolower(a) != std::tolower(b)) {
-            return false;
-        }
-    }
-    return true;
+    return make_temp_path(filename, true);
 }
 
 bool is_still_image_output(const std::string& filename) {
@@ -177,6 +152,65 @@ bool contains_ci(const char* s, const char* needle) {
     return hay.find(ndl) != std::string::npos;
 }
 
+bool is_hardware_encoder(const char* name) {
+    static constexpr const char* kHardwareSuffixes[] = {
+        "_d3d12va", "_mf", "_qsv", "_nvenc",
+        "_amf", "_vaapi", "_videotoolbox", "_mediacodec"
+    };
+    for (const char* suffix : kHardwareSuffixes) {
+        if (contains_ci(name, suffix)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool scale_rgba_frame(const FrameBuffer& src, int dst_w, int dst_h, FrameBuffer& dst) {
+    AVFrame* in_frame = av_frame_alloc();
+    AVFrame* out_frame = av_frame_alloc();
+    SwsContext* ctx = sws_getContext(
+        src.width(), src.height(), AV_PIX_FMT_RGBA,
+        dst_w, dst_h, AV_PIX_FMT_RGBA,
+        SWS_BILINEAR, nullptr, nullptr, nullptr);
+    if (!in_frame || !out_frame || !ctx) {
+        if (ctx) sws_freeContext(ctx);
+        if (in_frame) av_frame_free(&in_frame);
+        if (out_frame) av_frame_free(&out_frame);
+        return false;
+    }
+    in_frame->format = AV_PIX_FMT_RGBA;
+    in_frame->width = src.width();
+    in_frame->height = src.height();
+    out_frame->format = AV_PIX_FMT_RGBA;
+    out_frame->width = dst_w;
+    out_frame->height = dst_h;
+    const bool alloc_ok = av_frame_get_buffer(in_frame, 0) >= 0 &&
+                          av_frame_get_buffer(out_frame, 0) >= 0;
+    bool ok = false;
+    if (alloc_ok) {
+        const size_t src_row = static_cast<size_t>(src.width()) * 4u;
+        for (int y = 0; y < src.height(); ++y) {
+            std::memcpy(in_frame->data[0] + static_cast<size_t>(y) * in_frame->linesize[0],
+                        src.data() + static_cast<size_t>(y) * src_row, src_row);
+        }
+        if (sws_scale(ctx, in_frame->data, in_frame->linesize, 0, src.height(),
+                      out_frame->data, out_frame->linesize) > 0) {
+            dst = FrameBuffer(dst_w, dst_h);
+            const size_t dst_row = static_cast<size_t>(dst_w) * 4u;
+            for (int y = 0; y < dst_h; ++y) {
+                std::memcpy(dst.data() + static_cast<size_t>(y) * dst_row,
+                            out_frame->data[0] + static_cast<size_t>(y) * out_frame->linesize[0],
+                            dst_row);
+            }
+            ok = true;
+        }
+    }
+    sws_freeContext(ctx);
+    av_frame_free(&in_frame);
+    av_frame_free(&out_frame);
+    return ok;
+}
+
 void push_codec_candidate(std::vector<const AVCodec*>& out, const AVCodec* codec) {
     if (!codec) {
         return;
@@ -212,12 +246,35 @@ bool VideoEncoder::open(const std::string& filename, const Config& config) {
     config_ = config;
     output_filename_ = filename;
     temporary_filename_ = temporary_video_path(filename);
+    output_is_png_ = ends_with_ci(filename, ".png");
     output_is_gif_ = ends_with_ci(filename, ".gif");
     output_is_still_image_ = is_still_image_output(filename);
     wrote_still_image_frame_ = false;
     header_written_ = false;
     failed_ = false;
-    
+
+    if (output_is_png_) {
+        if (config_.width <= 0 || config_.height <= 0) {
+            set_error("Invalid PNG output dimensions");
+            output_filename_.clear();
+            temporary_filename_.clear();
+            output_is_png_ = false;
+            output_is_still_image_ = false;
+            return false;
+        }
+        png_file_ = std::fopen(temporary_filename_.c_str(), "wb");
+        if (!png_file_) {
+            set_error("Failed to open output file for PNG export");
+            output_filename_.clear();
+            temporary_filename_.clear();
+            output_is_png_ = false;
+            output_is_still_image_ = false;
+            return false;
+        }
+        header_written_ = true;
+        return true;
+    }
+
     int ret = avformat_alloc_output_context2(
         &format_ctx_, nullptr, nullptr, temporary_filename_.c_str());
     if (ret < 0 || !format_ctx_) {
@@ -259,6 +316,11 @@ bool VideoEncoder::close() {
         if (last_error_.empty()) set_error("No frames were written");
         ok = false;
     }
+    if (png_file_) {
+        if (std::fflush(png_file_) != 0) ok = false;
+        if (std::fclose(png_file_) != 0) ok = false;
+        png_file_ = nullptr;
+    }
     if (format_ctx_) {
         if (ok && header_written_ && !write_trailer()) {
             ok = false;
@@ -294,7 +356,7 @@ bool VideoEncoder::close() {
     
     if (!temporary_filename_.empty()) {
         if (ok && has_frames) {
-            if (!replace_video_file(temporary_filename_, output_filename_)) {
+            if (!replace_output_file(temporary_filename_, output_filename_)) {
 #ifdef _WIN32
                 set_error("Failed to finalize output file (Windows error " +
                           std::to_string(GetLastError()) + ")");
@@ -313,6 +375,7 @@ bool VideoEncoder::close() {
     pts_ = 0;
     output_filename_.clear();
     temporary_filename_.clear();
+    output_is_png_ = false;
     output_is_gif_ = false;
     output_is_still_image_ = false;
     wrote_still_image_frame_ = false;
@@ -328,6 +391,40 @@ void VideoEncoder::abort() {
 
 bool VideoEncoder::write_frame(const FrameBuffer& frame) {
     last_frame_written_ = false;
+    if (output_is_png_) {
+        if (!png_file_) {
+            set_error("Encoder is not open");
+            failed_ = true;
+            return false;
+        }
+        if (frame.empty()) {
+            set_error("Input frame is empty");
+            failed_ = true;
+            return false;
+        }
+        if (wrote_still_image_frame_) {
+            return true;
+        }
+        FrameBuffer scaled;
+        const FrameBuffer* target_frame = &frame;
+        if (frame.width() != config_.width || frame.height() != config_.height) {
+            if (!scale_rgba_frame(frame, config_.width, config_.height, scaled)) {
+                set_error("Failed to scale frame for PNG export");
+                failed_ = true;
+                return false;
+            }
+            target_frame = &scaled;
+        }
+        std::string png_error;
+        if (!write_png_stream(png_file_, *target_frame, false, &png_error)) {
+            set_error(png_error.empty() ? "Failed to write PNG frame" : png_error);
+            failed_ = true;
+            return false;
+        }
+        wrote_still_image_frame_ = true;
+        last_frame_written_ = true;
+        return true;
+    }
     if (!is_open() || !frame_) {
         set_error("Encoder is not open");
         failed_ = true;
@@ -436,13 +533,14 @@ bool VideoEncoder::write_frame(const FrameBuffer& frame) {
 
 bool VideoEncoder::init_codec() {
     std::vector<const AVCodec*> candidates;
+    const bool is_webm = ends_with_ci(output_filename_, ".webm");
     if (output_is_gif_) {
         push_codec_candidate(candidates, avcodec_find_encoder(AV_CODEC_ID_GIF));
     } else if (output_is_still_image_) {
         const AVCodecID preferred_id = preferred_still_codec_id(output_filename_);
         if (preferred_id != AV_CODEC_ID_NONE) {
             push_codec_candidate(candidates, avcodec_find_encoder(preferred_id));
-            // For explicit still-image extensions (e.g. .png), avoid falling back
+            // For explicit still-image extensions (e.g. .jpg/.bmp), avoid falling back
             // to unrelated codecs such as MJPEG which can trigger range/pixfmt warnings.
             if (candidates.empty()) {
                 set_error("No encoder available for requested still-image extension");
@@ -461,14 +559,18 @@ bool VideoEncoder::init_codec() {
                 push_codec_candidate(candidates, avcodec_find_encoder(muxer_default));
             }
         }
+    } else if (is_webm) {
+        // Explicitly probe software WebM encoders first to avoid hardware encoders on CPU frames.
+        push_codec_candidate(candidates, avcodec_find_encoder_by_name("libvpx-vp9"));
+        push_codec_candidate(candidates, avcodec_find_encoder_by_name("libvpx"));
+        push_codec_candidate(candidates, avcodec_find_encoder_by_name("libaom-av1"));
+        push_codec_candidate(candidates, avcodec_find_encoder_by_name("libsvtav1"));
+        push_codec_candidate(candidates, avcodec_find_encoder(AV_CODEC_ID_VP9));
+        push_codec_candidate(candidates, avcodec_find_encoder(AV_CODEC_ID_VP8));
+        push_codec_candidate(candidates, avcodec_find_encoder(AV_CODEC_ID_AV1));
     } else {
         push_codec_candidate(candidates, avcodec_find_encoder_by_name(config_.codec.c_str()));
         push_codec_candidate(candidates, avcodec_find_encoder(format_ctx_->oformat->video_codec));
-        if (ends_with_ci(output_filename_, ".webm")) {
-            push_codec_candidate(candidates, avcodec_find_encoder(AV_CODEC_ID_VP9));
-            push_codec_candidate(candidates, avcodec_find_encoder(AV_CODEC_ID_VP8));
-            push_codec_candidate(candidates, avcodec_find_encoder(AV_CODEC_ID_AV1));
-        }
         push_codec_candidate(candidates, avcodec_find_encoder_by_name("libx264"));
         push_codec_candidate(candidates, avcodec_find_encoder_by_name("libopenh264"));
         push_codec_candidate(candidates, avcodec_find_encoder_by_name("mpeg4"));
@@ -476,7 +578,11 @@ bool VideoEncoder::init_codec() {
         push_codec_candidate(candidates, avcodec_find_encoder(AV_CODEC_ID_H264));
     }
     if (candidates.empty()) {
-        set_error("No encoder candidates available for output format");
+        if (is_webm) {
+            set_error("No software WebM encoder (libvpx/libaom) available in linked FFmpeg");
+        } else {
+            set_error("No encoder candidates available for output format");
+        }
         return false;
     }
 
@@ -488,14 +594,10 @@ bool VideoEncoder::init_codec() {
         if (avformat_query_codec(format_ctx_->oformat, codec->id, FF_COMPLIANCE_NORMAL) == 0) {
             continue;
         }
-#ifdef _WIN32
-        // `h264_mf` can fail under STA PowerShell with:
-        // "COM must not be in STA mode".
-        // Prefer software encoders for robust CLI behavior.
-        if (contains_ci(codec->name, "_mf")) {
+        // Skip hardware-only encoders across platforms so CPU frames always use software paths.
+        if (is_hardware_encoder(codec->name)) {
             continue;
         }
-#endif
 
         codec_ctx_ = avcodec_alloc_context3(codec);
         if (!codec_ctx_) {
@@ -534,7 +636,11 @@ bool VideoEncoder::init_codec() {
     }
     if (!opened_codec || !codec_ctx_) {
         if (last_error_.empty()) {
-            set_error("Failed to open any compatible encoder");
+            if (is_webm) {
+                set_error("No software WebM encoder (libvpx/libaom) available in linked FFmpeg");
+            } else {
+                set_error("Failed to open any compatible encoder");
+            }
         }
         return false;
     }

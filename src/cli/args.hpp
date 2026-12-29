@@ -59,6 +59,8 @@ struct Args {
     bool use_orientation_matching = true;
     bool use_simple_orientation = false;
     bool orientation_mode_set = false;
+    bool invert = false;
+    bool invert_set = false;
     
     bool profile_live = false;
     bool strict_memory = false;

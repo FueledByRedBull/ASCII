@@ -56,6 +56,10 @@ add_executable(test_motion_regressions test_motion_regressions.cpp)
 target_link_libraries(test_motion_regressions PRIVATE ascii-engine-core)
 add_test(NAME MotionRegressionsTest COMMAND test_motion_regressions)
 
+add_executable(test_simd_dispatch test_simd_dispatch.cpp)
+target_link_libraries(test_simd_dispatch PRIVATE ascii-engine-core)
+add_test(NAME SimdDispatchTest COMMAND test_simd_dispatch)
+
 add_executable(test_state_regressions test_state_regressions.cpp)
 target_link_libraries(test_state_regressions PRIVATE ascii-engine-core)
 add_test(NAME StateRegressionsTest COMMAND test_state_regressions)
@@ -105,6 +109,12 @@ if(TARGET ascii-engine)
     add_test(NAME HelpContourThresholdTest COMMAND $<TARGET_FILE:ascii-engine> --help)
     set_tests_properties(HelpContourThresholdTest PROPERTIES
         PASS_REGULAR_EXPRESSION "--contour-thresh")
+    add_test(NAME HelpClassicProfileTest COMMAND $<TARGET_FILE:ascii-engine> --help)
+    set_tests_properties(HelpClassicProfileTest PROPERTIES
+        PASS_REGULAR_EXPRESSION "classic")
+    add_test(NAME HelpInvertTest COMMAND $<TARGET_FILE:ascii-engine> --help)
+    set_tests_properties(HelpInvertTest PROPERTIES
+        PASS_REGULAR_EXPRESSION "--invert")
     add_expected_failure_test(UnsupportedOutputTest "Unsupported output extension"
         dummy-input --no-audio -o out.unsupported)
     add_expected_failure_test(MalformedCliTest "Invalid value for --fps"
@@ -127,6 +137,48 @@ if(TARGET ascii-engine)
             ${CMAKE_SOURCE_DIR}/images/potsepis.png
             --cols 16 --rows 8 --fast --no-audio
             -o ${CMAKE_CURRENT_BINARY_DIR}/smoke.jpg)
+    add_test(NAME ImagePngSmoke
+        COMMAND $<TARGET_FILE:ascii-engine>
+            ${CMAKE_SOURCE_DIR}/images/potsepis.png
+            --cols 16 --rows 8 --fast --no-audio
+            -o ${CMAKE_CURRENT_BINARY_DIR}/smoke.png)
+    add_test(NAME VerifyImagePngSmoke
+        COMMAND $<TARGET_FILE:test_media_fixture> verify-image-size
+            ${CMAKE_CURRENT_BINARY_DIR}/smoke.png 128 128)
+    set_tests_properties(VerifyImagePngSmoke PROPERTIES DEPENDS ImagePngSmoke)
+    add_test(NAME ClassicTextSmoke
+        COMMAND $<TARGET_FILE:ascii-engine>
+            ${CMAKE_SOURCE_DIR}/images/potsepis.png
+            --profile classic --cols 32 --rows 16 --no-audio
+            -o ${CMAKE_CURRENT_BINARY_DIR}/classic.txt)
+    add_test(NAME VerifyClassicTextSmoke
+        COMMAND $<TARGET_FILE:test_media_fixture> verify-classic-text
+            ${CMAKE_CURRENT_BINARY_DIR}/classic.txt)
+    set_tests_properties(VerifyClassicTextSmoke PROPERTIES DEPENDS ClassicTextSmoke)
+    add_test(NAME ClassicStillSmoke
+        COMMAND $<TARGET_FILE:ascii-engine>
+            ${CMAKE_SOURCE_DIR}/images/potsepis.png
+            --profile classic --cols 32 --rows 16 --no-audio
+            -o ${CMAKE_CURRENT_BINARY_DIR}/classic.jpg)
+    add_test(NAME ClassicInvertTextSmoke
+        COMMAND $<TARGET_FILE:ascii-engine>
+            ${CMAKE_SOURCE_DIR}/images/potsepis.png
+            --profile classic --invert --cols 32 --rows 16 --no-audio
+            -o ${CMAKE_CURRENT_BINARY_DIR}/classic_invert.txt)
+    add_test(NAME VerifyClassicInvertTextSmoke
+        COMMAND $<TARGET_FILE:test_media_fixture> verify-classic-text
+            ${CMAKE_CURRENT_BINARY_DIR}/classic_invert.txt)
+    set_tests_properties(VerifyClassicInvertTextSmoke PROPERTIES DEPENDS ClassicInvertTextSmoke)
+    add_test(NAME ClassicInvertStillSmoke
+        COMMAND $<TARGET_FILE:ascii-engine>
+            ${CMAKE_SOURCE_DIR}/images/potsepis.png
+            --profile classic --invert --cols 32 --rows 16 --no-audio
+            -o ${CMAKE_CURRENT_BINARY_DIR}/classic_invert.jpg)
+    add_test(NAME VerifyClassicInvertStillSmoke
+        COMMAND $<TARGET_FILE:test_media_fixture> verify-classic-inverted
+            ${CMAKE_CURRENT_BINARY_DIR}/classic.jpg
+            ${CMAKE_CURRENT_BINARY_DIR}/classic_invert.jpg)
+    set_tests_properties(VerifyClassicInvertStillSmoke PROPERTIES DEPENDS "ClassicStillSmoke;ClassicInvertStillSmoke")
     add_test(NAME ImageReplaySmoke
         COMMAND $<TARGET_FILE:ascii-engine>
             ${CMAKE_SOURCE_DIR}/images/potsepis.png
@@ -144,6 +196,7 @@ if(TARGET ascii-engine)
     set(media_text ${CMAKE_CURRENT_BINARY_DIR}/media_frames.txt)
     set(media_encoded ${CMAKE_CURRENT_BINARY_DIR}/media_encoded.mkv)
     set(media_still ${CMAKE_CURRENT_BINARY_DIR}/media_first.jpg)
+    set(media_png ${CMAKE_CURRENT_BINARY_DIR}/media_first.png)
     set(media_truncated ${CMAKE_CURRENT_BINARY_DIR}/media_truncated.mkv)
     set(blockart_still ${CMAKE_CURRENT_BINARY_DIR}/blockart_first.jpg)
     set(blockart_video ${CMAKE_CURRENT_BINARY_DIR}/blockart_video.mkv)
@@ -179,6 +232,22 @@ if(TARGET ascii-engine)
     add_test(NAME VerifyVideoStillExport
         COMMAND $<TARGET_FILE:test_media_fixture> verify-image ${media_still})
     set_tests_properties(VerifyVideoStillExport PROPERTIES DEPENDS VideoStillExport)
+
+    add_test(NAME VideoPngExport
+        COMMAND $<TARGET_FILE:ascii-engine> ${media_fixture}
+            --cols 16 --rows 8 --fast --no-audio -o ${media_png})
+    set_tests_properties(VideoPngExport PROPERTIES DEPENDS GenerateMediaFixture)
+    add_test(NAME VerifyVideoPngExport
+        COMMAND $<TARGET_FILE:test_media_fixture> verify-image-size ${media_png} 128 128)
+    set_tests_properties(VerifyVideoPngExport PROPERTIES DEPENDS VideoPngExport)
+
+    add_test(NAME PngAtomicContract
+        COMMAND $<TARGET_FILE:test_media_fixture> verify-png-atomic
+            ${CMAKE_CURRENT_BINARY_DIR}/png_atomic.png)
+
+    add_test(NAME WebmBehaviorContract
+        COMMAND $<TARGET_FILE:test_media_fixture> verify-webm-behavior
+            ${CMAKE_CURRENT_BINARY_DIR}/webm_behavior.webm)
 
     add_test(NAME BlockArtStillExport
         COMMAND $<TARGET_FILE:ascii-engine> ${media_fixture}

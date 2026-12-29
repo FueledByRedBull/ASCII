@@ -318,8 +318,8 @@ bool Config::validate(std::string& error) const {
         error = "edge.adaptive_mode must be 'global', 'local', or 'hybrid'";
         return false;
     }
-    if (selector.mode != "simple" && selector.mode != "histogram") {
-        error = "selector.mode must be 'simple' or 'histogram'";
+    if (selector.mode != "simple" && selector.mode != "histogram" && selector.mode != "ramp") {
+        error = "selector.mode must be 'simple', 'histogram', or 'ramp'";
         return false;
     }
     if (selector.char_set != "basic" && selector.char_set != "traditional" && selector.char_set != "blocks" &&
@@ -332,8 +332,8 @@ bool Config::validate(std::string& error) const {
         error = "debug.mode must be '', 'grayscale', 'edges', or 'orientation'";
         return false;
     }
-    if (!profile.empty() && profile != "natural" && profile != "anime" && profile != "ui") {
-        error = "profile must be '', 'natural', 'anime', or 'ui'";
+    if (!profile.empty() && profile != "natural" && profile != "anime" && profile != "ui" && profile != "classic") {
+        error = "profile must be '', 'natural', 'anime', 'ui', or 'classic'";
         return false;
     }
     if (color.dither_error_clamp < 0.0f || color.dither_error_clamp > 1.0f) {
@@ -450,6 +450,7 @@ std::string Config::compute_hash() const {
     h = hash_combine(h, hash_int(static_cast<int>(selector.use_simple_orientation)));
     h = hash_combine(h, hash_int(static_cast<int>(selector.enable_frequency_matching)));
     h = hash_combine(h, hash_int(static_cast<int>(selector.enable_gabor_texture)));
+    h = hash_combine(h, hash_int(static_cast<int>(selector.invert)));
     h = hash_combine(h, hash_int(static_cast<int>(color.mode)));
     h = hash_combine(h, hash_string(color.quantization));
     h = hash_combine(h, hash_float(color.dither_error_clamp));
@@ -595,6 +596,7 @@ std::optional<Config> Config::load(const std::string& path) {
             read(selector["enable_frequency_matching"], cfg.selector.enable_frequency_matching);
             read(selector["enable_gabor_texture"], cfg.selector.enable_gabor_texture);
             read(selector["use_simple_orientation"], cfg.selector.use_simple_orientation);
+            read(selector["invert"], cfg.selector.invert);
         }
         
         if (auto color = tbl["color"]) {
@@ -703,15 +705,19 @@ Config apply_cli_overrides(Config config, const Args& args) {
     
     if (args.color_mode_set)
         config.color.mode = args.color_mode;
+    if (args.invert_set)
+        config.selector.invert = args.invert;
     
     if (args.fps_set) config.fps = args.fps;
     if (args.no_audio_set) config.no_audio = args.no_audio;
     if (args.profile_live_set) config.debug.profile_live = args.profile_live;
     if (args.strict_memory_set) config.debug.strict_memory = args.strict_memory;
     if (args.fast_mode) {
-        config.selector.mode = "simple";
-        config.selector.use_simple_orientation = config.selector.use_orientation_matching ||
-                                                 config.selector.use_simple_orientation;
+        if (config.selector.mode != "ramp") {
+            config.selector.mode = "simple";
+            config.selector.use_simple_orientation = config.selector.use_orientation_matching ||
+                                                     config.selector.use_simple_orientation;
+        }
         config.selector.enable_frequency_matching = false;
         config.selector.enable_gabor_texture = false;
 
@@ -786,6 +792,27 @@ void apply_content_profile(Config& config) {
         config.color.use_blue_noise_halftone = false;
         config.color.halftone_strength = 0.18f;
         config.color.halftone_cell_size = 6;
+        return;
+    }
+
+    if (config.profile == "classic") {
+        config.selector.char_set = "traditional";
+        config.selector.mode = "ramp";
+        config.selector.use_orientation_matching = false;
+        config.selector.use_simple_orientation = false;
+        config.selector.enable_frequency_matching = false;
+        config.selector.enable_gabor_texture = false;
+        config.edge.contours_enabled = false;
+        config.edge.multi_scale = false;
+        config.edge.adaptive_scale_selection = false;
+        config.edge.use_anisotropic_diffusion = false;
+        config.color.mode = ColorMode::None;
+        config.temporal.use_wavelet_flicker = false;
+        config.temporal.use_phase_correlation = false;
+        config.temporal.motion_cap_pixels = 0;
+        config.grid.quad_tree_adaptive = false;
+        config.color.use_bilateral_grid = false;
+        config.color.block_spectral_palette = 0;
         return;
     }
 }

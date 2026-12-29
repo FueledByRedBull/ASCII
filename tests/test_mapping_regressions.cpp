@@ -85,7 +85,8 @@ void test_contours(FontLoader& loader) {
               std::set<uint32_t>(requested.begin(), requested.end()), "selectable set unchanged " + set);
         BitmapRenderer raster;
         raster.set_cache(&cache);
-        for (const uint32_t cp : std::array<uint32_t, 13>{'-', '|', '/', '\\', '+',
+        for (const uint32_t cp : std::array<uint32_t, 17>{'-', '_', '|', '/', '\\', '+',
+                                                        '(', ')', '^',
                                                         '.', ':', '=', '*', '#', '%', '@', 'O'}) {
             ASCIICell cell;
             cell.codepoint = cp;

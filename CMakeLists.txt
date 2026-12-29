@@ -10,10 +10,10 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 if(MSVC)
-    set(CMAKE_CXX_FLAGS_RELEASE "/O2")
+    set(CMAKE_CXX_FLAGS_RELEASE "/O2 /DNDEBUG")
     set(CMAKE_CXX_FLAGS_DEBUG "/Zi /Od")
 else()
-    set(CMAKE_CXX_FLAGS_RELEASE "-O3")
+    set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
     set(CMAKE_CXX_FLAGS_DEBUG "-g -fsanitize=address")
 endif()
 
@@ -76,6 +76,10 @@ find_package(OpenMP)
 add_library(ascii-engine-core STATIC
     src/core/config.cpp
     src/core/color_space.cpp
+    src/core/output_utils.cpp
+    src/core/cpu_features.cpp
+    src/core/avx2_kernels.cpp
+    src/core/threading.cpp
     src/core/replay.cpp
     src/core/motion.cpp
     src/core/frame_source.cpp
@@ -96,10 +100,12 @@ add_library(ascii-engine-core STATIC
     src/render/terminal_renderer.cpp
     src/render/block_renderer.cpp
     src/render/bitmap_renderer.cpp
+    src/render/png_writer.cpp
     src/render/video_encoder.cpp
     src/audio/audio_player.cpp
     src/terminal/terminal.cpp
     src/cli/args.cpp
+    src/cli/console_input.cpp
 )
 
 target_include_directories(ascii-engine-core PUBLIC
@@ -153,7 +159,27 @@ else()
     target_compile_options(ascii-engine-core PRIVATE -Wall -Wextra)
 endif()
 
-if(ASCII_ENABLE_AVX2)
+set(ASCII_IS_X86 FALSE)
+if(CMAKE_OSX_ARCHITECTURES)
+    if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+        set(ASCII_IS_X86 TRUE)
+    endif()
+elseif(CMAKE_GENERATOR_PLATFORM MATCHES "^(x64|Win32)$")
+    set(ASCII_IS_X86 TRUE)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|i[3-6]86|x86|X86)$")
+    set(ASCII_IS_X86 TRUE)
+endif()
+
+if(ASCII_IS_X86)
+    target_compile_definitions(ascii-engine-core PRIVATE ASCII_HAS_AVX2_KERNELS=1)
+    if(MSVC)
+        set_source_files_properties(src/core/avx2_kernels.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+    else()
+        set_source_files_properties(src/core/avx2_kernels.cpp PROPERTIES COMPILE_OPTIONS "-mavx2")
+    endif()
+endif()
+
+if(ASCII_ENABLE_AVX2 AND ASCII_IS_X86)
     if(MSVC)
         target_compile_options(ascii-engine-core PRIVATE /arch:AVX2)
     else()

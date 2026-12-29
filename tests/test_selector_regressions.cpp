@@ -4,6 +4,8 @@
 #include <cmath>
 #include <iostream>
 #include <filesystem>
+#include <set>
+#include <algorithm>
 
 namespace {
 uint8_t encode_coverage(uint8_t coverage) {
@@ -132,6 +134,111 @@ int main() {
         ++failures;
     }
     for (int variant = 0; variant < 3; ++variant) failures += orientation_references(font, variant);
+
+    // Classic perceptual brightness ramp regression tests
+    {
+        CharSelector::Config ramp_cfg;
+        ramp_cfg.use_brightness_ramp = true;
+        ramp_cfg.invert_brightness = false;
+        ramp_cfg.use_unified_loss = false;
+        ramp_cfg.use_orientation_matching = false;
+        ramp_cfg.use_simple_orientation = false;
+        CharSelector ramp_selector(ramp_cfg);
+        ramp_selector.set_cache(&cache);
+
+        const auto& sorted = cache.get_by_brightness();
+        if (sorted.size() != 10 || sorted.front() != static_cast<uint32_t>(' ') ||
+            sorted.back() != static_cast<uint32_t>('@')) {
+            std::cerr << "Traditional ramp endpoints mismatch (expected ' ' to '@')\n";
+            ++failures;
+        } else {
+            CellStats dark;
+            dark.mean_luminance = 0.0f;
+            dark.is_edge_cell = true;
+            dark.cell_orientation = 0.7f;
+            CellStats bright;
+            bright.mean_luminance = 1.0f;
+            bright.is_edge_cell = true;
+            bright.cell_orientation = 0.7f;
+
+            const auto pick_dark = ramp_selector.select(dark, smoother, 0);
+            const auto pick_bright = ramp_selector.select(bright, smoother, 0);
+            if (pick_dark.codepoint != sorted.front() || pick_bright.codepoint != sorted.back()) {
+                std::cerr << "Ramp mode failed to map 0.0->' ' and 1.0->'@'\n";
+                ++failures;
+            }
+
+            std::set<uint32_t> seen;
+            for (int i = 0; i <= 100; ++i) {
+                CellStats s;
+                s.mean_luminance = static_cast<float>(i) / 100.0f;
+                s.is_edge_cell = true;
+                s.cell_orientation = static_cast<float>(i) * 0.1f;
+                const auto sel = ramp_selector.select(s, smoother, 0);
+                if (sel.codepoint == '/' || sel.codepoint == '\\' || sel.codepoint == '|') {
+                    std::cerr << "Ramp mode produced contour/edge glyph " << sel.codepoint << '\n';
+                    ++failures;
+                }
+                const float retained = ramp_selector.compute_loss_for_glyph(s, sel.codepoint);
+                if (std::abs(sel.loss - retained) > 1e-6f) {
+                    std::cerr << "Ramp mode select/retained loss mismatch\n";
+                    ++failures;
+                }
+                seen.insert(sel.codepoint);
+            }
+            if (seen.size() != sorted.size()) {
+                std::cerr << "Ramp sweep visited only " << seen.size() << " of " << sorted.size() << " glyphs\n";
+                ++failures;
+            }
+
+            // Test inverted ramp
+            ramp_cfg.invert_brightness = true;
+            ramp_selector.set_config(ramp_cfg);
+            const auto inv_dark = ramp_selector.select(dark, smoother, 0);
+            const auto inv_bright = ramp_selector.select(bright, smoother, 0);
+            if (inv_dark.codepoint != sorted.back() || inv_bright.codepoint != sorted.front()) {
+                std::cerr << "Inverted ramp failed to map 0.0->'@' and 1.0->' '\n";
+                ++failures;
+            }
+            for (int i = 0; i <= 100; ++i) {
+                CellStats s;
+                s.mean_luminance = static_cast<float>(i) / 100.0f;
+                s.is_edge_cell = true;
+                const auto sel = ramp_selector.select(s, smoother, 0);
+                const float retained = ramp_selector.compute_loss_for_glyph(s, sel.codepoint);
+                if (std::abs(sel.loss - retained) > 1e-6f) {
+                    std::cerr << "Inverted ramp select/retained loss mismatch\n";
+                    ++failures;
+                }
+                const float other_loss = ramp_selector.compute_loss_for_glyph(s, sorted.front());
+                if (other_loss + 1e-6f < sel.loss) {
+                    std::cerr << "Inverted ramp retained loss for endpoint beat selected glyph\n";
+                    ++failures;
+                }
+            }
+
+            // Test non-ramp invert_brightness consistency
+            CharSelector::Config inv_fill_cfg;
+            inv_fill_cfg.use_brightness_ramp = false;
+            inv_fill_cfg.invert_brightness = true;
+            inv_fill_cfg.use_unified_loss = false;
+            inv_fill_cfg.use_orientation_matching = false;
+            inv_fill_cfg.use_simple_orientation = false;
+            ramp_selector.set_config(inv_fill_cfg);
+            CellStats fill_dark;
+            fill_dark.mean_luminance = 0.0f;
+            const auto fill_pick = ramp_selector.select(fill_dark, smoother, 0);
+            if (fill_pick.codepoint != sorted.back()) {
+                std::cerr << "Non-ramp invert_brightness did not invert dark luminance\n";
+                ++failures;
+            }
+            if (std::abs(fill_pick.loss - ramp_selector.compute_loss_for_glyph(fill_dark, fill_pick.codepoint)) > 1e-6f) {
+                std::cerr << "Non-ramp invert_brightness select/retained loss mismatch\n";
+                ++failures;
+            }
+        }
+    }
+
     std::cout << "Selector regression failures: " << failures << '\n';
     return failures ? 1 : 0;
 }

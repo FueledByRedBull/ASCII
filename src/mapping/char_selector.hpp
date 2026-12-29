@@ -33,6 +33,8 @@ public:
         bool use_unified_loss = true;
         bool enable_frequency_matching = true;
         bool enable_texture_matching = true;
+        bool use_brightness_ramp = false;
+        bool invert_brightness = false;
     };
     
     CharSelector() = default;
@@ -49,6 +51,7 @@ public:
     };
     
     Selection select(const CellStats& stats, const TemporalSmoother& smoother, int idx);
+    Selection select_ramp(float linear_luminance) const;
     Selection select_fill(float luminance);
     Selection select_edge(float orientation);
     Selection select_edge_simple(float orientation) const;

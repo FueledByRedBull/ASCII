@@ -123,7 +123,7 @@ Args parse_args(int argc, char* argv[]) {
         else if (strcmp(arg, "--profile") == 0) {
             if (!take_value(argc, argv, i, args, arg, value)) break;
             std::string p = value;
-            if (p != "natural" && p != "anime" && p != "ui") { args.valid = false; args.error = "Invalid value for --profile: " + p; break; }
+            if (p != "natural" && p != "anime" && p != "ui" && p != "classic") { args.valid = false; args.error = "Invalid value for --profile: " + p; break; }
             args.profile = p;
         }
         else if (strcmp(arg, "--color") == 0) {
@@ -187,6 +187,10 @@ Args parse_args(int argc, char* argv[]) {
             args.use_hysteresis = false;
             args.use_hysteresis_set = true;
         }
+        else if (strcmp(arg, "--contours") == 0) {
+            args.contours_enabled = true;
+            args.contours_enabled_set = true;
+        }
         else if (strcmp(arg, "--no-contours") == 0) {
             args.contours_enabled = false;
             args.contours_enabled_set = true;
@@ -221,6 +225,10 @@ Args parse_args(int argc, char* argv[]) {
         }
         else if (strcmp(arg, "--fast") == 0) {
             args.fast_mode = true;
+        }
+        else if (strcmp(arg, "--invert") == 0) {
+            args.invert = true;
+            args.invert_set = true;
         }
         else if (arg[0] != '-') {
             if (!args.input.empty()) {
@@ -259,8 +267,9 @@ void print_help(const char* prog) {
     printf("  -c, --cols <N>          Max columns (default: auto-detect, range: 1-500)\n");
     printf("  -r, --rows <N>          Max rows (default: auto-detect, range: 1-200)\n");
     printf("      --char-set <NAME>   Character set: basic, traditional, blocks, line-art\n");
-    printf("      --profile <NAME>    Content preset: natural, anime, ui\n");
+    printf("      --profile <NAME>    Content preset: natural, anime, ui, classic\n");
     printf("      --color <MODE>      Color mode: none, 16, 256, truecolor, blockart\n");
+    printf("      --invert            Invert brightness ramp (dark ink on light background)\n");
     printf("      --edge-thresh <N>   Edge detection threshold (0.0-1.0)\n");
     printf("      --contour-thresh <N> Minimum contour occupancy per cell (0.0-1.0)\n");
     printf("      --blur <N>          Blur sigma (default: 1.0, range: 0.1-10.0)\n");
@@ -276,6 +285,7 @@ void print_help(const char* prog) {
     printf("      --font <PATH>       Font file to use (auto-detects system font if not set)\n");
     printf("      --no-audio          Disable audio playback\n");
     printf("      --no-hysteresis     Disable edge hysteresis\n");
+    printf("      --contours          Enable ASCII contour overlay (overrides profile default)\n");
     printf("      --no-contours       Disable default ASCII contour overlay\n");
     printf("      --no-orientation    Disable orientation-based glyph selection\n");
     printf("      --simple-orientation Use simple 8-direction orientation mapping\n");

@@ -1,4 +1,6 @@
 #include "edge_detector.hpp"
+#include "avx2_kernels.hpp"
+#include "cpu_features.hpp"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -7,7 +9,7 @@
 #include <utility>
 #include <memory>
 
-#if defined(__AVX2__) || defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #include <immintrin.h>
 #endif
 
@@ -76,6 +78,7 @@ GradientData EdgeDetector::compute_gradients(const FloatImage& input) {
     const float* gy_data = result.gy.data();
     float* mag_data = result.magnitude.data();
     float* ori_data = result.orientation.data();
+    const bool use_avx2 = avx2_dispatch_enabled();
     
 #ifdef HAS_OPENMP
     #pragma omp parallel for schedule(static)
@@ -86,23 +89,18 @@ GradientData EdgeDetector::compute_gradients(const FloatImage& input) {
             int base = y * w;
             int x = 0;
 
-#if defined(__AVX2__)
-            for (; x + 7 < w; x += 8) {
-                __m256 vx = _mm256_loadu_ps(gx_data + base + x);
-                __m256 vy = _mm256_loadu_ps(gy_data + base + x);
-                __m256 mag = _mm256_sqrt_ps(_mm256_add_ps(_mm256_mul_ps(vx, vx), _mm256_mul_ps(vy, vy)));
-                _mm256_storeu_ps(mag_data + base + x, mag);
-            }
+            if (use_avx2) {
+                x = avx2::gradient_magnitude_row(gx_data + base, gy_data + base, mag_data + base, w);
+            } else {
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+                for (; x + 3 < w; x += 4) {
+                    __m128 vx = _mm_loadu_ps(gx_data + base + x);
+                    __m128 vy = _mm_loadu_ps(gy_data + base + x);
+                    __m128 mag = _mm_sqrt_ps(_mm_add_ps(_mm_mul_ps(vx, vx), _mm_mul_ps(vy, vy)));
+                    _mm_storeu_ps(mag_data + base + x, mag);
+                }
 #endif
-
-#if !defined(__AVX2__) && (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
-            for (; x + 3 < w; x += 4) {
-                __m128 vx = _mm_loadu_ps(gx_data + base + x);
-                __m128 vy = _mm_loadu_ps(gy_data + base + x);
-                __m128 mag = _mm_sqrt_ps(_mm_add_ps(_mm_mul_ps(vx, vx), _mm_mul_ps(vy, vy)));
-                _mm_storeu_ps(mag_data + base + x, mag);
             }
-#endif
 
             for (; x < w; ++x) {
                 float gxv = gx_data[base + x];
@@ -544,17 +542,15 @@ FloatImage EdgeDetector::gaussian_blur(const FloatImage& input, float sigma) {
         }
     }
 
-#if defined(__AVX2__)
-    std::vector<__m256> kernel_avx(static_cast<size_t>(ksize));
-    for (int i = 0; i < ksize; ++i) {
-        kernel_avx[static_cast<size_t>(i)] = _mm256_set1_ps(kernel[static_cast<size_t>(i)]);
-    }
-#endif
+    const bool use_avx2 = avx2_dispatch_enabled();
 
-#if !defined(__AVX2__) && (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
-    std::vector<__m128> kernel_sse(static_cast<size_t>(ksize));
-    for (int i = 0; i < ksize; ++i) {
-        kernel_sse[static_cast<size_t>(i)] = _mm_set1_ps(kernel[static_cast<size_t>(i)]);
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+    std::vector<__m128> kernel_sse;
+    if (!use_avx2) {
+        kernel_sse.resize(static_cast<size_t>(ksize));
+        for (int i = 0; i < ksize; ++i) {
+            kernel_sse[static_cast<size_t>(i)] = _mm_set1_ps(kernel[static_cast<size_t>(i)]);
+        }
     }
 #endif
 
@@ -584,27 +580,21 @@ FloatImage EdgeDetector::gaussian_blur(const FloatImage& input, float sigma) {
             out_row[x] = acc;
         }
 
-#if defined(__AVX2__)
-        for (; x + 7 < interior_end; x += 8) {
-            __m256 acc = _mm256_setzero_ps();
-            for (int k = -radius; k <= radius; ++k) {
-                __m256 s = _mm256_loadu_ps(in_row + x + k);
-                acc = _mm256_add_ps(acc, _mm256_mul_ps(s, kernel_avx[static_cast<size_t>(k + radius)]));
+        if (use_avx2) {
+            x = avx2::gaussian_blur_horizontal_interior(
+                in_row, out_row, x, interior_end, kernel.data(), radius);
+        } else {
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+            for (; x + 3 < interior_end; x += 4) {
+                __m128 acc = _mm_setzero_ps();
+                for (int k = -radius; k <= radius; ++k) {
+                    __m128 s = _mm_loadu_ps(in_row + x + k);
+                    acc = _mm_add_ps(acc, _mm_mul_ps(s, kernel_sse[static_cast<size_t>(k + radius)]));
+                }
+                _mm_storeu_ps(out_row + x, acc);
             }
-            _mm256_storeu_ps(out_row + x, acc);
-        }
 #endif
-
-#if !defined(__AVX2__) && (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
-        for (; x + 3 < interior_end; x += 4) {
-            __m128 acc = _mm_setzero_ps();
-            for (int k = -radius; k <= radius; ++k) {
-                __m128 s = _mm_loadu_ps(in_row + x + k);
-                acc = _mm_add_ps(acc, _mm_mul_ps(s, kernel_sse[static_cast<size_t>(k + radius)]));
-            }
-            _mm_storeu_ps(out_row + x, acc);
         }
-#endif
 
         // Scalar interior remainder (no clamping needed)
         for (; x < interior_end; ++x) {
@@ -642,27 +632,21 @@ FloatImage EdgeDetector::gaussian_blur(const FloatImage& input, float sigma) {
         float* out_row = out_data + static_cast<size_t>(y) * w;
         int x = 0;
 
-#if defined(__AVX2__)
-        for (; x + 7 < w; x += 8) {
-            __m256 acc = _mm256_setzero_ps();
-            for (int ki = 0; ki < ksize; ++ki) {
-                __m256 s = _mm256_loadu_ps(row_ptrs[ki] + x);
-                acc = _mm256_add_ps(acc, _mm256_mul_ps(s, kernel_avx[static_cast<size_t>(ki)]));
+        if (use_avx2) {
+            x = avx2::gaussian_blur_vertical_row(
+                row_ptrs.data(), out_row, w, kernel.data(), ksize);
+        } else {
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+            for (; x + 3 < w; x += 4) {
+                __m128 acc = _mm_setzero_ps();
+                for (int ki = 0; ki < ksize; ++ki) {
+                    __m128 s = _mm_loadu_ps(row_ptrs[ki] + x);
+                    acc = _mm_add_ps(acc, _mm_mul_ps(s, kernel_sse[static_cast<size_t>(ki)]));
+                }
+                _mm_storeu_ps(out_row + x, acc);
             }
-            _mm256_storeu_ps(out_row + x, acc);
-        }
 #endif
-
-#if !defined(__AVX2__) && (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
-        for (; x + 3 < w; x += 4) {
-            __m128 acc = _mm_setzero_ps();
-            for (int ki = 0; ki < ksize; ++ki) {
-                __m128 s = _mm_loadu_ps(row_ptrs[ki] + x);
-                acc = _mm_add_ps(acc, _mm_mul_ps(s, kernel_sse[static_cast<size_t>(ki)]));
-            }
-            _mm_storeu_ps(out_row + x, acc);
         }
-#endif
 
         for (; x < w; ++x) {
             float acc = 0.0f;
@@ -690,6 +674,7 @@ void EdgeDetector::sobel(const FloatImage& input, FloatImage& gx, FloatImage& gy
     const float* src = input.data();
     float* gx_data = gx.data();
     float* gy_data = gy.data();
+    const bool use_avx2 = avx2_dispatch_enabled();
 
 #ifdef HAS_OPENMP
     #pragma omp parallel for schedule(static)
@@ -705,32 +690,10 @@ void EdgeDetector::sobel(const FloatImage& input, FloatImage& gx, FloatImage& gy
 
             int x = 1;
 
-#if defined(__AVX2__)
-                const __m256 v_two = _mm256_set1_ps(2.0f);
-                const __m256 v_quarter = _mm256_set1_ps(0.25f);
-                for (; x + 7 < w - 1; x += 8) {
-                    __m256 tl = _mm256_loadu_ps(row0 + x - 1);
-                    __m256 tc = _mm256_loadu_ps(row0 + x);
-                    __m256 tr = _mm256_loadu_ps(row0 + x + 1);
-                    __m256 ml = _mm256_loadu_ps(row1 + x - 1);
-                    __m256 mr = _mm256_loadu_ps(row1 + x + 1);
-                    __m256 bl = _mm256_loadu_ps(row2 + x - 1);
-                    __m256 bc = _mm256_loadu_ps(row2 + x);
-                    __m256 br = _mm256_loadu_ps(row2 + x + 1);
-
-                    __m256 sx = _mm256_add_ps(
-                        _mm256_add_ps(_mm256_sub_ps(tr, tl), _mm256_mul_ps(v_two, _mm256_sub_ps(mr, ml))),
-                        _mm256_sub_ps(br, bl));
-                    __m256 sy = _mm256_add_ps(
-                        _mm256_add_ps(_mm256_sub_ps(bl, tl), _mm256_mul_ps(v_two, _mm256_sub_ps(bc, tc))),
-                        _mm256_sub_ps(br, tr));
-
-                    _mm256_storeu_ps(gx_row + x, _mm256_mul_ps(sx, v_quarter));
-                    _mm256_storeu_ps(gy_row + x, _mm256_mul_ps(sy, v_quarter));
-                }
-#endif
-
-#if !defined(__AVX2__) && (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+            if (use_avx2) {
+                x = avx2::sobel_row(row0, row1, row2, gx_row, gy_row, x, w - 1);
+            } else {
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
                 const __m128 v_two = _mm_set1_ps(2.0f);
                 const __m128 v_quarter = _mm_set1_ps(0.25f);
                 for (; x + 3 < w - 1; x += 4) {
@@ -754,6 +717,7 @@ void EdgeDetector::sobel(const FloatImage& input, FloatImage& gx, FloatImage& gy
                     _mm_storeu_ps(gy_row + x, _mm_mul_ps(sy, v_quarter));
                 }
 #endif
+            }
 
             for (; x < w - 1; ++x) {
                 float tl = row0[x - 1];

@@ -32,11 +32,11 @@ std::vector<float> compute_orientation_signature(const ascii::GlyphBitmap& bitma
     return {stats[0].orientation_histogram, stats[0].orientation_histogram + 8};
 }
 
-constexpr std::array<uint32_t, 32> kRendererGlyphs = {
+constexpr std::array<uint32_t, 36> kRendererGlyphs = {
     0x0020, 0x2580, 0x2584, 0x2588, 0x258C, 0x2590, 0x2591,
     0x2592, 0x2593, 0x2596, 0x2597, 0x2598, 0x2599, 0x259A,
-    0x259B, 0x259C, 0x259D, 0x259E, 0x259F, '-', '|', '/', '\\', '+',
-    '.', ':', '=', '*', '#', '%', '@', 'O'
+    0x259B, 0x259C, 0x259D, 0x259E, 0x259F, '-', '_', '|', '/', '\\', '+',
+    '(', ')', '^', '.', ':', '=', '*', '#', '%', '@', 'O'
 };
 
 uint8_t bilinear_sample(const ascii::GlyphBitmap& src, float x, float y) {

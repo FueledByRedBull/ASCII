@@ -3,6 +3,7 @@
 /build-noopencv/
 /build-vs/
 /cmake-build-*/
+/dist/
 /CMakeFiles/
 /CMakeCache.txt
 /cmake_install.cmake

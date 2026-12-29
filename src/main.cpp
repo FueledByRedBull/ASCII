@@ -5,8 +5,10 @@
 #include "core/pipeline_runtime_cache.hpp"
 #include "core/frame_composer.hpp"
 #include "core/motion.hpp"
+#include "core/output_utils.hpp"
 #include "core/replay.hpp"
 #include "core/temporal.hpp"
+#include "core/threading.hpp"
 #include "core/color_space.hpp"
 #include "glyph/font_loader.hpp"
 #include "glyph/glyph_cache.hpp"
@@ -22,395 +24,20 @@
 #include "audio/audio_player.hpp"
 #include "terminal/terminal.hpp"
 #include "cli/args.hpp"
+#include "cli/console_input.hpp"
 
-#include <chrono>
-#include <thread>
-#include <iostream>
+#include <algorithm>
 #include <atomic>
-#include <cctype>
-#include <cstring>
-#include <fstream>
+#include <chrono>
+#include <cmath>
 #include <iomanip>
+#include <iostream>
+#include <thread>
 #include <vector>
-#include <filesystem>
-
-#ifdef _WIN32
-#include <windows.h>
-#include <conio.h>
-#else
-#include <sys/select.h>
-#include <termios.h>
-#include <unistd.h>
-#endif
-
-namespace ascii {
-namespace input {
-
-#ifdef _WIN32
-static DWORD original_mode = 0;
-static HANDLE h_stdin = nullptr;
-static bool console_modified = false;
-
-void setup_nonblocking_stdin() {
-    h_stdin = GetStdHandle(STD_INPUT_HANDLE);
-    if (h_stdin == INVALID_HANDLE_VALUE) return;
-    if (!GetConsoleMode(h_stdin, &original_mode)) return;
-    console_modified = SetConsoleMode(h_stdin, original_mode & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT)) != 0;
-}
-
-void restore_stdin() {
-    if (console_modified && h_stdin != nullptr) {
-        SetConsoleMode(h_stdin, original_mode);
-        console_modified = false;
-    }
-}
-
-int read_key() {
-    if (_kbhit()) {
-        return _getch();
-    }
-    return -1;
-}
-#else
-static termios original_termios;
-static bool termios_modified = false;
-
-void setup_nonblocking_stdin() {
-    if (tcgetattr(STDIN_FILENO, &original_termios) != 0) return;
-    termios new_termios = original_termios;
-    new_termios.c_lflag &= ~(ICANON | ECHO);
-    new_termios.c_cc[VMIN] = 0;
-    new_termios.c_cc[VTIME] = 0;
-    termios_modified = tcsetattr(STDIN_FILENO, TCSANOW, &new_termios) == 0;
-}
-
-void restore_stdin() {
-    if (termios_modified) {
-        tcsetattr(STDIN_FILENO, TCSANOW, &original_termios);
-        termios_modified = false;
-    }
-}
-
-int read_key() {
-    timeval tv = {0, 0};
-    fd_set fds;
-    FD_ZERO(&fds);
-    FD_SET(STDIN_FILENO, &fds);
-    
-    if (select(STDIN_FILENO + 1, &fds, nullptr, nullptr, &tv) > 0) {
-        unsigned char c;
-        if (read(STDIN_FILENO, &c, 1) == 1) {
-            return c;
-        }
-    }
-    return -1;
-}
-#endif
-
-bool is_interactive() {
-#ifdef _WIN32
-    DWORD mode;
-    return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) &&
-           GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode);
-#else
-    return isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
-#endif
-}
-
-struct StdinGuard {
-    explicit StdinGuard(bool enabled) { if (enabled) setup_nonblocking_stdin(); }
-    ~StdinGuard() { restore_stdin(); }
-};
-
-std::string codepoint_to_utf8(uint32_t cp) {
-    std::string result;
-    if (cp < 0x80) {
-        result += static_cast<char>(cp);
-    } else if (cp < 0x800) {
-        result += static_cast<char>(0xC0 | (cp >> 6));
-        result += static_cast<char>(0x80 | (cp & 0x3F));
-    } else if (cp < 0x10000) {
-        result += static_cast<char>(0xE0 | (cp >> 12));
-        result += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        result += static_cast<char>(0x80 | (cp & 0x3F));
-    } else {
-        result += static_cast<char>(0xF0 | (cp >> 18));
-        result += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-        result += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        result += static_cast<char>(0x80 | (cp & 0x3F));
-    }
-    return result;
-}
-
-bool ends_with_txt(const std::string& path) {
-    if (path.size() < 4) return false;
-    std::string ext = path.substr(path.size() - 4);
-    for (char& c : ext) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return ext == ".txt";
-}
-
-bool replace_output_file(const std::string& temporary, const std::string& target) {
-#ifdef _WIN32
-    return MoveFileExA(temporary.c_str(), target.c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-    return std::rename(temporary.c_str(), target.c_str()) == 0;
-#endif
-}
-
-bool write_ascii_to_file(const std::string& path, const std::vector<ascii::ASCIICell>& cells, int cols, int rows) {
-    const auto nonce = std::chrono::high_resolution_clock::now().time_since_epoch().count();
-    const std::string temporary = path + ".tmp-" + std::to_string(nonce);
-    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    
-    for (int y = 0; y < rows; ++y) {
-        for (int x = 0; x < cols; ++x) {
-            int idx = y * cols + x;
-            if (idx < static_cast<int>(cells.size())) {
-                out << codepoint_to_utf8(cells[idx].codepoint);
-            }
-        }
-        out << '\n';
-    }
-    out.flush();
-    const bool written = out.good();
-    out.close();
-    if (!written || !out) {
-        std::error_code ec;
-        std::filesystem::remove(temporary, ec);
-        return false;
-    }
-    if (!replace_output_file(temporary, path)) {
-        std::error_code ec;
-        std::filesystem::remove(temporary, ec);
-        return false;
-    }
-    return true;
-}
-
-}
-}
-
-namespace {
-
-enum class OutputKind {
-    Terminal,
-    TextFrames,
-    EncodedVideo,
-    StillImage,
-    Unsupported
-};
-
-bool ends_with_ci(const std::string& value, const std::string& suffix) {
-    if (suffix.size() > value.size()) {
-        return false;
-    }
-    const size_t offset = value.size() - suffix.size();
-    for (size_t i = 0; i < suffix.size(); ++i) {
-        unsigned char a = static_cast<unsigned char>(value[offset + i]);
-        unsigned char b = static_cast<unsigned char>(suffix[i]);
-        if (std::tolower(a) != std::tolower(b)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool is_still_output_path(const std::string& path) {
-    return ends_with_ci(path, ".jpg") ||
-           ends_with_ci(path, ".jpeg") ||
-           ends_with_ci(path, ".bmp");
-}
-
-bool is_video_output_path(const std::string& path) {
-    return ends_with_ci(path, ".mp4") ||
-           ends_with_ci(path, ".m4v") ||
-           ends_with_ci(path, ".mov") ||
-           ends_with_ci(path, ".mkv") ||
-           ends_with_ci(path, ".avi") ||
-           ends_with_ci(path, ".webm") ||
-           ends_with_ci(path, ".gif");
-}
-
-OutputKind classify_output_target(const std::string& path) {
-    if (path.empty()) {
-        return OutputKind::Terminal;
-    }
-    if (ascii::input::ends_with_txt(path)) {
-        return OutputKind::TextFrames;
-    }
-    if (is_still_output_path(path)) {
-        return OutputKind::StillImage;
-    }
-    if (is_video_output_path(path)) {
-        return OutputKind::EncodedVideo;
-    }
-    return OutputKind::Unsupported;
-}
-
-std::string text_frame_path(const std::string& output_target, uint32_t frame_index, bool single_frame) {
-    if (single_frame) {
-        return output_target;
-    }
-    size_t dot = output_target.rfind('.');
-    if (dot != std::string::npos) {
-        return output_target.substr(0, dot) + "_" + std::to_string(frame_index) + ".txt";
-    }
-    return output_target + "_" + std::to_string(frame_index) + ".txt";
-}
-
-int inspect_replay(const std::string& path) {
-    ascii::ReplayReader reader;
-    if (!reader.open(path)) {
-        std::cerr << "Error: Failed to open replay: " << path << "\n";
-        return 1;
-    }
-
-    const auto& header = reader.header();
-    const double duration = header.fps > 0
-        ? static_cast<double>(header.frame_count) / static_cast<double>(header.fps)
-        : 0.0;
-    std::cout << "Replay: " << path << "\n";
-    std::cout << "version: " << header.version << "\n";
-    std::cout << "grid: " << header.cols << "x" << header.rows << "\n";
-    std::cout << "fps: " << header.fps << "\n";
-    std::cout << "frames: " << header.frame_count << "\n";
-    std::cout << "indexed_frames: " << reader.indexed_frame_count() << "\n";
-    std::cout << "duration_seconds: " << duration << "\n";
-    std::cout << "config_hash: " << reader.config_hash() << "\n";
-    return 0;
-}
-
-bool same_local_path(const std::string& first, const std::string& second) {
-    if (first.empty() || second.empty()) return false;
-    std::error_code error;
-    if (std::filesystem::equivalent(first, second, error)) return true;
-    error.clear();
-    const auto a = std::filesystem::weakly_canonical(first, error);
-    if (error) return false;
-    const auto b = std::filesystem::weakly_canonical(second, error);
-    if (error) return false;
-#ifdef _WIN32
-    return _wcsicmp(a.c_str(), b.c_str()) == 0;
-#else
-    return a == b;
-#endif
-}
-
-bool validate_output_destination(const std::string& path) {
-    std::error_code error;
-    if (!path.empty() && std::filesystem::is_directory(path, error)) {
-        std::cerr << "Error: Output destination is a directory: " << path << "\n";
-        return false;
-    }
-    return true;
-}
-
-int play_replay(const std::string& path, const std::string& output_target, ascii::ColorMode color_mode) {
-    if (!validate_output_destination(output_target)) return 1;
-    if (same_local_path(path, output_target)) {
-        std::cerr << "Error: Input and output paths must be distinct\n";
-        return 1;
-    }
-    ascii::ReplayReader reader;
-    if (!reader.open(path)) {
-        std::cerr << "Error: Failed to open replay: " << path << "\n";
-        return 1;
-    }
-
-    const bool export_text = !output_target.empty() && ascii::input::ends_with_txt(output_target);
-    if (!output_target.empty() && !export_text) {
-        std::cerr << "Error: Replay playback currently supports terminal output or .txt export only\n";
-        return 1;
-    }
-
-    std::vector<ascii::ASCIICell> cells;
-    if (export_text) {
-        reader.reset_decode_state();
-        const bool single_frame = reader.frame_count() <= 1;
-        for (uint32_t i = 0; i < reader.frame_count(); ++i) {
-            if (!reader.read_frame(i, cells)) {
-                std::cerr << "Error: Failed to read replay frame " << i << "\n";
-                return 1;
-            }
-            const auto frame_path = text_frame_path(output_target, i, single_frame);
-            if (same_local_path(path, frame_path)) {
-                std::cerr << "Error: Input and output paths must be distinct\n";
-                return 1;
-            }
-            if (!ascii::input::write_ascii_to_file(
-                frame_path,
-                cells,
-                reader.cols(),
-                reader.rows())) {
-                std::cerr << "Error: Failed to write replay text frame " << i << "\n";
-                return 1;
-            }
-        }
-        std::cerr << "[REPLAY] exported " << reader.frame_count() << " text frame(s) to "
-                  << output_target << "\n";
-        return 0;
-    }
-
-    ascii::Terminal terminal;
-    ascii::TerminalRenderer renderer(terminal, color_mode);
-    renderer.set_grid_size(reader.cols(), reader.rows());
-
-    const bool interactive = ascii::input::is_interactive();
-    ascii::input::StdinGuard stdin_guard(interactive);
-    if (interactive) {
-        terminal.enter_alt_screen();
-        terminal.hide_cursor();
-        terminal.clear_screen();
-    }
-
-    const double fps = reader.header().fps > 0 ? static_cast<double>(reader.header().fps) : 30.0;
-    const auto frame_duration = std::chrono::duration<double>(1.0 / fps);
-    bool paused = false;
-    int result = 0;
-    reader.reset_decode_state();
-    for (uint32_t i = 0; i < reader.frame_count();) {
-        const auto start = std::chrono::high_resolution_clock::now();
-        int key = interactive ? ascii::input::read_key() : -1;
-        if (key == 'q' || key == 27) {
-            break;
-        }
-        if (key == ' ') {
-            paused = !paused;
-        }
-        if (paused) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            continue;
-        }
-        if (!reader.read_frame(i, cells)) {
-            std::cerr << "Error: Failed to read replay frame " << i << "\n";
-            result = 1;
-            break;
-        }
-        renderer.render(cells);
-        terminal.flush();
-        ++i;
-        const auto elapsed = std::chrono::high_resolution_clock::now() - start;
-        const auto remaining = frame_duration - elapsed;
-        if (remaining > std::chrono::nanoseconds(0)) {
-            std::this_thread::sleep_for(remaining);
-        }
-    }
-
-    ascii::input::restore_stdin();
-    terminal.show_cursor();
-    terminal.exit_alt_screen();
-    return result;
-}
-
-}  // namespace
 
 int run_main(int argc, char* argv[]) {
     ascii::Args args = ascii::parse_args(argc, argv);
-    
+
     if (args.show_help) {
         ascii::print_help(argv[0]);
         return 0;
@@ -424,12 +51,12 @@ int run_main(int argc, char* argv[]) {
         return 1;
     }
     if (!args.inspect_replay_path.empty()) {
-        return inspect_replay(args.inspect_replay_path);
+        return ascii::inspect_replay(args.inspect_replay_path);
     }
     if (!args.play_replay_path.empty()) {
-        return play_replay(args.play_replay_path, args.output, args.color_mode);
+        return ascii::play_replay(args.play_replay_path, args.output, args.color_mode);
     }
-    
+
     ascii::Terminal terminal;
     auto term_info = terminal.get_info();
 
@@ -470,22 +97,28 @@ int run_main(int argc, char* argv[]) {
     }
 
     const std::string output_target = config.output.target;
-    if (!validate_output_destination(output_target) ||
-        !validate_output_destination(config.output.replay_path)) return 1;
-    if (same_local_path(config.input.source, output_target) ||
-        same_local_path(config.input.source, config.output.replay_path) ||
-        same_local_path(output_target, config.output.replay_path)) {
+    if (!ascii::validate_output_destination(output_target) ||
+        !ascii::validate_output_destination(config.output.replay_path)) return 1;
+    if (ascii::same_local_path(config.input.source, output_target) ||
+        ascii::same_local_path(config.input.source, config.output.replay_path) ||
+        ascii::same_local_path(output_target, config.output.replay_path)) {
         std::cerr << "Error: Input, output, and replay paths must be distinct\n";
         return 1;
     }
-    const OutputKind output_kind = classify_output_target(output_target);
-    if (output_kind == OutputKind::Unsupported) {
+    const ascii::OutputKind output_kind = ascii::classify_output_target(output_target);
+    if (output_kind == ascii::OutputKind::Unsupported) {
         std::cerr << "Error: Unsupported output extension for target: " << output_target << "\n";
         return 1;
     }
 
     int cols = config.grid.cols > 0 ? config.grid.cols : term_info.cols;
     int rows = config.grid.rows > 0 ? config.grid.rows : term_info.rows;
+    const int grid_cells = (cols > 0 && rows > 0)
+        ? static_cast<int>(std::min<int64_t>(static_cast<int64_t>(cols) * rows,
+                                              std::numeric_limits<int>::max()))
+        : 0;
+    const bool ramp_mode = config.selector.mode == "ramp";
+    ascii::configure_default_openmp_threads(args.fast_mode || ramp_mode, grid_cells);
     uint64_t source_memory_budget = 512ull * 1024ull * 1024ull;
     const size_t audio_memory_limit = (config.debug.strict_memory ? 32ull : 256ull) * 1024ull * 1024ull;
     if (config.debug.strict_memory) {
@@ -494,7 +127,7 @@ int run_main(int argc, char* argv[]) {
         const size_t pixel_height = static_cast<size_t>(rows) * static_cast<size_t>(config.grid.cell_height);
         const size_t pixels = pixel_width * pixel_height;
         const size_t cells = static_cast<size_t>(cols) * static_cast<size_t>(rows);
-        const size_t audio_reserve = !config.no_audio && output_kind == OutputKind::Terminal
+        const size_t audio_reserve = !config.no_audio && output_kind == ascii::OutputKind::Terminal
             ? audio_memory_limit * 3 : 0;
         const size_t bilateral_reserve = config.color.use_bilateral_grid
             ? static_cast<size_t>(std::min(cols, config.color.bilateral_spatial_bins)) *
@@ -512,7 +145,7 @@ int run_main(int argc, char* argv[]) {
     }
     ascii::ColorMode color_mode = config.color.mode;
     ascii::ColorSpace::init();
-    
+
     ascii::FontLoader font_loader;
     if (!config.font_path.empty()) {
         auto font_result = font_loader.load(config.font_path, static_cast<float>(config.grid.cell_height));
@@ -521,7 +154,7 @@ int run_main(int argc, char* argv[]) {
             return 1;
         }
     }
-    
+
     if (!font_loader.is_loaded()) {
         auto fallback_result = font_loader.load_system_fallback(static_cast<float>(config.grid.cell_height));
         if (!fallback_result.success()) {
@@ -529,7 +162,7 @@ int run_main(int argc, char* argv[]) {
             return 1;
         }
     }
-    
+
     ascii::Pipeline::Config pipeline_cfg;
     pipeline_cfg.target_cols = cols;
     pipeline_cfg.target_rows = rows;
@@ -565,12 +198,11 @@ int run_main(int argc, char* argv[]) {
     pipeline_cfg.contour_intersection_ratio = config.edge.contour_intersection_ratio;
     pipeline_cfg.contour_dog_sigma_inner = config.edge.contour_dog_sigma_inner;
     pipeline_cfg.contour_dog_sigma_outer = config.edge.contour_dog_sigma_outer;
-    const bool simple_orientation = config.selector.use_simple_orientation ||
-        (config.selector.use_orientation_matching && config.selector.mode == "simple");
-    pipeline_cfg.enable_orientation_histogram = config.selector.use_orientation_matching && !simple_orientation;
-    pipeline_cfg.enable_frequency_signature = config.selector.enable_frequency_matching;
-    pipeline_cfg.enable_texture_signature = config.selector.enable_gabor_texture;
-    
+    const bool simple_orientation = !ramp_mode && (config.selector.use_simple_orientation ||
+        (config.selector.use_orientation_matching && config.selector.mode == "simple"));
+    pipeline_cfg.enable_orientation_histogram = !ramp_mode && config.selector.use_orientation_matching && !simple_orientation;
+    pipeline_cfg.enable_frequency_signature = !ramp_mode && config.selector.enable_frequency_matching;
+    pipeline_cfg.enable_texture_signature = !ramp_mode && config.selector.enable_gabor_texture;
     ascii::Pipeline pipeline(pipeline_cfg);
 
     ascii::GlyphCache glyph_cache;
@@ -580,7 +212,7 @@ int run_main(int argc, char* argv[]) {
         std::cerr << "Error: Failed to initialize glyph cache\n";
         return 1;
     }
-    
+
     ascii::TemporalSmoother::Config temporal_cfg;
     temporal_cfg.alpha = config.temporal.alpha;
     temporal_cfg.transition_penalty = config.temporal.transition_penalty;
@@ -591,13 +223,15 @@ int run_main(int argc, char* argv[]) {
     temporal_cfg.wavelet_window = config.temporal.wavelet_window;
     temporal_cfg.frame_rate = static_cast<float>(config.fps);
     ascii::TemporalSmoother smoother(temporal_cfg);
-    
+
     ascii::CharSelector::Config selector_cfg;
     selector_cfg.edge_threshold = config.edge.high_threshold;
+    selector_cfg.use_brightness_ramp = ramp_mode;
+    selector_cfg.invert_brightness = config.selector.invert;
     selector_cfg.use_orientation_matching =
-        config.selector.use_orientation_matching && config.selector.mode == "histogram";
+        !ramp_mode && config.selector.use_orientation_matching && config.selector.mode == "histogram";
     selector_cfg.use_simple_orientation = simple_orientation;
-    selector_cfg.use_unified_loss = config.selector.mode != "simple" && !selector_cfg.use_simple_orientation;
+    selector_cfg.use_unified_loss = config.selector.mode == "histogram" && !selector_cfg.use_simple_orientation;
     selector_cfg.loss_weights.brightness = config.selector.weight_brightness;
     selector_cfg.loss_weights.orientation = config.selector.weight_orientation;
     selector_cfg.loss_weights.contrast = config.selector.weight_contrast;
@@ -608,7 +242,7 @@ int run_main(int argc, char* argv[]) {
     selector_cfg.transition_penalty = config.temporal.transition_penalty;
     ascii::CharSelector selector(selector_cfg);
     selector.set_cache(&glyph_cache);
-    
+
     ascii::Ditherer::Config dither_cfg;
     dither_cfg.enabled = (color_mode == ascii::ColorMode::Ansi16 || color_mode == ascii::ColorMode::Ansi256);
     dither_cfg.error_clamp = config.color.dither_error_clamp;
@@ -644,7 +278,7 @@ int run_main(int argc, char* argv[]) {
         config.temporal.motion_phase_interval * frame_rate_scale)));
     motion_cfg.phase_scene_trigger = config.temporal.motion_phase_scene_trigger;
     ascii::MotionEstimator motion(motion_cfg);
-    
+
     auto source = ascii::create_source(config.input.source);
     if (config.debug.strict_memory) source->set_pixel_limit(source_memory_budget / 32ull);
     if (!source->open(config.input.source)) {
@@ -654,9 +288,9 @@ int run_main(int argc, char* argv[]) {
     const auto* sequence = dynamic_cast<const ascii::ImageSequenceSource*>(source.get());
     const auto input_uses_path = [&](const std::string& path) {
         if (path.empty()) return false;
-        if (!sequence) return same_local_path(config.input.source, path);
+        if (!sequence) return ascii::same_local_path(config.input.source, path);
         for (const auto& input : sequence->input_files()) {
-            if (same_local_path(input, path)) return true;
+            if (ascii::same_local_path(input, path)) return true;
         }
         return false;
     };
@@ -673,20 +307,21 @@ int run_main(int argc, char* argv[]) {
             return 1;
         }
     }
-    
+
     ascii::AudioPlayer audio;
     audio.set_memory_limit(audio_memory_limit);
     bool has_audio = false;
     if (!config.no_audio && config.output.target.empty()) {
         has_audio = audio.open(config.input.source);
     }
-    
+
     ascii::VideoEncoder video_encoder;
     ascii::BitmapRenderer bitmap_renderer;
     bitmap_renderer.set_cache(&glyph_cache);
     bitmap_renderer.set_cell_size(config.grid.cell_width, config.grid.cell_height);
-    
-    bool has_output = output_kind == OutputKind::EncodedVideo || output_kind == OutputKind::StillImage;
+
+    const bool has_output = output_kind == ascii::OutputKind::EncodedVideo ||
+                            output_kind == ascii::OutputKind::StillImage;
     if (has_output) {
         ascii::VideoEncoder::Config enc_cfg;
         enc_cfg.width = cols * config.grid.cell_width;
@@ -702,45 +337,46 @@ int run_main(int argc, char* argv[]) {
         }
         std::cerr << "[OUTPUT] encoding to " << output_target << "\n";
     }
-    
+
     ascii::TerminalRenderer term_renderer(terminal, color_mode);
     term_renderer.set_grid_size(cols, rows);
-    
+
     ascii::BlockRenderer block_renderer;
     block_renderer.set_grid_size(cols, rows);
-    
+
     ascii::ReplayWriter replay_writer;
     std::vector<ascii::ASCIICell> replay_prev_cells;
     bool replay_enabled = false;
     if (!config.output.replay_path.empty()) {
-        replay_enabled = replay_writer.open(config.output.replay_path, cols, rows, config.fps, config.compute_hash());
+        replay_enabled = replay_writer.open(
+            config.output.replay_path, cols, rows, config.fps, config.compute_hash());
         if (!replay_enabled) {
             std::cerr << "Error: Failed to open replay output: " << config.output.replay_path << "\n";
             video_encoder.close();
             return 1;
         }
     }
-    
-    double source_fps = source->fps();
-    bool is_single_image = (source_fps == 0.0);
-    const bool interactive = output_kind == OutputKind::Terminal &&
+
+    const double source_fps = source->fps();
+    const bool is_single_image = (source_fps == 0.0);
+    const bool interactive = output_kind == ascii::OutputKind::Terminal &&
         config.input.source.rfind("pipe:", 0) != 0 && ascii::input::is_interactive();
     ascii::input::StdinGuard stdin_guard(interactive && !is_single_image);
-    
+
     if (interactive && !is_single_image) {
         terminal.enter_alt_screen();
         terminal.hide_cursor();
         terminal.clear_screen();
     }
-    
+
     if (has_audio) {
         audio.play();
     }
-    
-    double target_fps = config.fps > 0 ? config.fps : (source_fps > 0.0 ? source_fps : 30.0);
-    auto frame_duration = std::chrono::duration<double>(1.0 / target_fps);
-    auto session_start = std::chrono::steady_clock::now();
-    
+
+    const double target_fps = config.fps > 0 ? config.fps : (source_fps > 0.0 ? source_fps : 30.0);
+    const auto frame_duration = std::chrono::duration<double>(1.0 / target_fps);
+    const auto session_start = std::chrono::steady_clock::now();
+
     ascii::FrameBuffer frame;
     int frame_count = 0;
     double processing_seconds_total = 0.0;
@@ -761,12 +397,12 @@ int run_main(int argc, char* argv[]) {
     bool have_prev_luminance = false;
     ascii::PipelineRuntimeCache pipeline_runtime_cache;
     ascii::FrameComposer frame_composer;
-    
+
     while (running) {
-        auto start = std::chrono::high_resolution_clock::now();
-        
+        const auto start = std::chrono::high_resolution_clock::now();
+
         if (interactive) {
-            int key = ascii::input::read_key();
+            const int key = ascii::input::read_key();
             if (key == 'q' || key == 27) {
                 running = false;
                 break;
@@ -801,7 +437,7 @@ int run_main(int argc, char* argv[]) {
                 pipeline_runtime_cache.invalidate();
             }
         }
-        
+
         if (paused) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
@@ -820,7 +456,7 @@ int run_main(int argc, char* argv[]) {
             decode_failed = true;
             break;
         }
-        
+
         auto stage_start = std::chrono::high_resolution_clock::now();
         ascii::Pipeline::Result computed_result;
         const ascii::Pipeline::Result* result_ptr = nullptr;
@@ -866,11 +502,11 @@ int run_main(int argc, char* argv[]) {
             std::chrono::high_resolution_clock::now() - stage_start).count();
 
         ditherer.begin_frame(result.grid_cols, result.grid_rows);
-        
+
         if (has_audio && !paused) {
             audio.sync_to_frame(frame_count, target_fps);
         }
-        
+
         std::vector<ascii::ASCIICell> cells;
         if (config.debug.enabled && !config.debug.mode.empty()) {
             cells.resize(result.cell_stats.size());
@@ -896,13 +532,12 @@ int run_main(int argc, char* argv[]) {
                 for (size_t i = 0; i < cells.size(); ++i) {
                     const auto& stats = result.cell_stats[i];
                     auto& cell = cells[i];
-                    float angle = stats.cell_orientation;
-                    float hue = (angle + kPi) / (2.0f * kPi);
-                    uint8_t r = static_cast<uint8_t>(std::abs(std::sin(hue * 6.28f)) * 255);
-                    uint8_t g = static_cast<uint8_t>(std::abs(std::sin((hue + 0.33f) * 6.28f)) * 255);
-                    uint8_t b = static_cast<uint8_t>(std::abs(std::sin((hue + 0.66f) * 6.28f)) * 255);
+                    const float angle = stats.cell_orientation;
+                    const float hue = (angle + kPi) / (2.0f * kPi);
+                    cell.fg_r = static_cast<uint8_t>(std::abs(std::sin(hue * 6.28f)) * 255);
+                    cell.fg_g = static_cast<uint8_t>(std::abs(std::sin((hue + 0.33f) * 6.28f)) * 255);
+                    cell.fg_b = static_cast<uint8_t>(std::abs(std::sin((hue + 0.66f) * 6.28f)) * 255);
                     cell.codepoint = static_cast<uint32_t>(stats.is_edge_cell ? 'O' : '.');
-                    cell.fg_r = r; cell.fg_g = g; cell.fg_b = b;
                 }
             }
             if (color_mode == ascii::ColorMode::None || color_mode == ascii::ColorMode::Ansi16 ||
@@ -934,9 +569,9 @@ int run_main(int argc, char* argv[]) {
             stage_select_seconds += std::chrono::duration<double>(
                 std::chrono::high_resolution_clock::now() - stage_start).count();
         }
-        
+
         if (has_output) {
-            auto encode_start = std::chrono::high_resolution_clock::now();
+            const auto encode_start = std::chrono::high_resolution_clock::now();
             auto bitmap = bitmap_renderer.render(cells, result.grid_cols, result.grid_rows);
             if (!video_encoder.write_frame(bitmap)) {
                 std::cerr << "Error: Failed to encode frame " << frame_count
@@ -947,23 +582,18 @@ int run_main(int argc, char* argv[]) {
                 std::cerr << "\n";
                 encode_failed = true;
                 running = false;
-            } else {
-                if (video_encoder.last_frame_was_written()) {
-                    ++encoded_frame_count;
-                }
+            } else if (video_encoder.last_frame_was_written()) {
+                ++encoded_frame_count;
             }
             stage_encode_seconds += std::chrono::duration<double>(
                 std::chrono::high_resolution_clock::now() - encode_start).count();
         }
 
         if (replay_enabled) {
-            bool replay_ok = false;
-            if (replay_prev_cells.empty()) {
-                replay_ok = replay_writer.write_frame(static_cast<uint32_t>(frame_count), cells);
-            } else {
-                replay_ok = replay_writer.write_frame_delta(
+            const bool replay_ok = replay_prev_cells.empty()
+                ? replay_writer.write_frame(static_cast<uint32_t>(frame_count), cells)
+                : replay_writer.write_frame_delta(
                     static_cast<uint32_t>(frame_count), cells, replay_prev_cells);
-            }
             if (!replay_ok) {
                 std::cerr << "Error: Replay write failed at frame " << frame_count << "\n";
                 replay_enabled = false;
@@ -973,28 +603,28 @@ int run_main(int argc, char* argv[]) {
                 replay_prev_cells = cells;
             }
         }
-        
-        if (!output_target.empty() && ascii::input::ends_with_txt(output_target)) {
-            std::string frame_path = text_frame_path(
+
+        if (!output_target.empty() && ascii::ends_with_txt(output_target)) {
+            const std::string frame_path = ascii::text_frame_path(
                 output_target,
                 static_cast<uint32_t>(frame_count),
                 is_single_image);
             if (input_uses_path(frame_path) ||
-                same_local_path(config.output.replay_path, frame_path)) {
+                ascii::same_local_path(config.output.replay_path, frame_path)) {
                 std::cerr << "Error: Input, output, and replay paths must be distinct\n";
                 text_failed = true;
                 break;
             }
-            if (!ascii::input::write_ascii_to_file(
+            if (!ascii::write_ascii_to_file(
                     frame_path, cells, result.grid_cols, result.grid_rows)) {
                 std::cerr << "Error: Failed to write text output: " << frame_path << "\n";
                 text_failed = true;
                 running = false;
             }
         }
-        
-        if (output_kind == OutputKind::Terminal) {
-            auto render_start = std::chrono::high_resolution_clock::now();
+
+        if (output_kind == ascii::OutputKind::Terminal) {
+            const auto render_start = std::chrono::high_resolution_clock::now();
             term_renderer.render(cells);
             terminal.flush();
             if (is_single_image) {
@@ -1004,32 +634,32 @@ int run_main(int argc, char* argv[]) {
                 std::chrono::high_resolution_clock::now() - render_start).count();
         }
 
-        if (output_kind == OutputKind::StillImage && encoded_frame_count > 0) {
+        if (output_kind == ascii::OutputKind::StillImage && encoded_frame_count > 0) {
             running = false;
         }
-        
-        auto elapsed = std::chrono::high_resolution_clock::now() - start;
+
+        const auto elapsed = std::chrono::high_resolution_clock::now() - start;
         processing_seconds_total += std::chrono::duration<double>(elapsed).count();
         if (config.debug.profile_live) {
-            double ms = std::chrono::duration<double, std::milli>(elapsed).count();
+            const double ms = std::chrono::duration<double, std::milli>(elapsed).count();
             std::cerr << "{\"frame\":" << frame_count
                       << ",\"ms\":" << ms
                       << ",\"fps\":" << (ms > 0.0 ? 1000.0 / ms : 0.0)
                       << "}\n";
         }
-        if (output_kind == OutputKind::Terminal && !is_single_image) {
-            auto remaining = frame_duration - elapsed;
+        if (output_kind == ascii::OutputKind::Terminal && !is_single_image) {
+            const auto remaining = frame_duration - elapsed;
             if (remaining > std::chrono::nanoseconds(0)) {
                 std::this_thread::sleep_for(remaining);
             }
         }
         prev_luminance = result.luminance;
         have_prev_luminance = true;
-        
+
         frame_count++;
     }
-    
-    if (output_kind == OutputKind::Terminal) {
+
+    if (output_kind == ascii::OutputKind::Terminal) {
         ascii::input::restore_stdin();
         if (is_single_image && interactive) {
             terminal.write("\n\nPress Enter to exit...");
@@ -1039,7 +669,7 @@ int run_main(int argc, char* argv[]) {
         terminal.show_cursor();
         terminal.exit_alt_screen();
     }
-    
+
     const bool processing_failed = decode_failed || encode_failed || replay_failed || text_failed;
     if (processing_failed) {
         video_encoder.abort();
@@ -1069,15 +699,15 @@ int run_main(int argc, char* argv[]) {
         }
     }
 
-    auto session_end = std::chrono::steady_clock::now();
-    double wall_seconds = std::chrono::duration<double>(session_end - session_start).count();
+    const auto session_end = std::chrono::steady_clock::now();
+    const double wall_seconds = std::chrono::duration<double>(session_end - session_start).count();
     if (frame_count > 0 && wall_seconds > 0.0) {
-        double effective_fps = static_cast<double>(frame_count) / wall_seconds;
-        double processing_fps = static_cast<double>(frame_count) / std::max(processing_seconds_total, 1e-9);
-        double known_stage_seconds = stage_pipeline_seconds + stage_motion_seconds +
-                                     stage_select_seconds + stage_render_seconds +
-                                     stage_encode_seconds;
-        double stage_misc_seconds = std::max(0.0, processing_seconds_total - known_stage_seconds);
+        const double effective_fps = static_cast<double>(frame_count) / wall_seconds;
+        const double processing_fps = static_cast<double>(frame_count) / std::max(processing_seconds_total, 1e-9);
+        const double known_stage_seconds = stage_pipeline_seconds + stage_motion_seconds +
+                                           stage_select_seconds + stage_render_seconds +
+                                           stage_encode_seconds;
+        const double stage_misc_seconds = std::max(0.0, processing_seconds_total - known_stage_seconds);
         auto stage_pct = [&](double seconds) -> double {
             return (processing_seconds_total > 0.0)
                 ? (100.0 * seconds / processing_seconds_total)
@@ -1108,7 +738,7 @@ int run_main(int argc, char* argv[]) {
     } else {
         std::cerr << "[PERF] no frames processed.\n";
     }
-    
+
     if (has_output && (encode_failed || !encoder_closed_ok || encoded_frame_count == 0)) {
         return 1;
     }

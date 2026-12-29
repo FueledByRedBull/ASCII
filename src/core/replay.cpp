@@ -1,15 +1,11 @@
 #include "core/replay.hpp"
+#include "core/output_utils.hpp"
 #include <zstd.h>
 #include <cstddef>
 #include <cstring>
 #include <algorithm>
-#include <chrono>
 #include <filesystem>
 #include <limits>
-
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 namespace ascii {
 
@@ -38,17 +34,8 @@ int64_t file_tell(FILE* file) {
 #endif
 }
 
-bool replace_file(const std::string& from, const std::string& to) {
-#ifdef _WIN32
-    return MoveFileExA(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-    return std::rename(from.c_str(), to.c_str()) == 0;
-#endif
-}
-
 std::string temporary_replay_path(const std::string& target) {
-    const auto nonce = std::chrono::high_resolution_clock::now().time_since_epoch().count();
-    return target + ".tmp-" + std::to_string(nonce);
+    return make_temp_path(target, false);
 }
 
 bool valid_codepoint(uint32_t codepoint) {
@@ -153,16 +140,6 @@ bool ReplayWriter::write_frame(uint32_t frame_index, const std::vector<ASCIICell
     
     last_cells_ = cells;
     frame_count_++;
-    
-    ReplayHeader hdr_update;
-    hdr_update.frame_count = frame_count_;
-    if (!file_seek(file_, offsetof(ReplayHeader, frame_count), SEEK_SET)) { failed_ = true; return false; }
-    if (fwrite(&hdr_update.frame_count, sizeof(hdr_update.frame_count), 1, file_) != 1) {
-        failed_ = true;
-        return false;
-    }
-    if (!file_seek(file_, 0, SEEK_END)) { failed_ = true; return false; }
-    
     return true;
 }
 
@@ -250,29 +227,25 @@ bool ReplayWriter::write_frame_delta(uint32_t frame_index, const std::vector<ASC
     
     last_cells_ = cells;
     frame_count_++;
-
-    ReplayHeader hdr_update;
-    hdr_update.frame_count = frame_count_;
-    if (!file_seek(file_, offsetof(ReplayHeader, frame_count), SEEK_SET)) { failed_ = true; return false; }
-    if (fwrite(&hdr_update.frame_count, sizeof(hdr_update.frame_count), 1, file_) != 1) {
-        failed_ = true;
-        return false;
-    }
-    if (!file_seek(file_, 0, SEEK_END)) { failed_ = true; return false; }
-    
     return true;
 }
 
 bool ReplayWriter::close() {
     bool success = !failed_ && (temporary_path_.empty() || frame_count_ > 0);
     if (file_) {
+        if (success && frame_count_ > 0) {
+            if (!file_seek(file_, static_cast<int64_t>(offsetof(ReplayHeader, frame_count)), SEEK_SET) ||
+                fwrite(&frame_count_, sizeof(frame_count_), 1, file_) != 1) {
+                success = false;
+            }
+        }
         if (std::fflush(file_) != 0) success = false;
         if (fclose(file_) != 0) success = false;
         file_ = nullptr;
     }
     if (!temporary_path_.empty()) {
         if (success && frame_count_ > 0) {
-            success = replace_file(temporary_path_, target_path_);
+            success = replace_output_file(temporary_path_, target_path_);
         }
         if (!success || frame_count_ == 0) {
             std::error_code ec;

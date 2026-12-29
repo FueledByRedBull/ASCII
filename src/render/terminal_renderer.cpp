@@ -14,6 +14,7 @@ void TerminalRenderer::set_color_mode(ColorMode mode) {
     color_mode_ = mode;
     prev_buffer_.clear();
     force_color_reset_ = true;
+    has_active_color_ = false;
 }
 
 void TerminalRenderer::set_grid_size(int cols, int rows) {
@@ -39,9 +40,11 @@ void TerminalRenderer::render(const std::vector<ASCIICell>& cells) {
 
 std::string TerminalRenderer::render_to_string(const std::vector<ASCIICell>& cells) {
     out_buffer_.clear();
+    has_active_color_ = false;
     if (force_color_reset_) {
         append_string("\033[0m");
         force_color_reset_ = false;
+        has_active_color_ = false;
     }
     int cursor_x = -1;
     int cursor_y = -1;
@@ -76,10 +79,29 @@ std::string TerminalRenderer::render_to_string(const std::vector<ASCIICell>& cel
             }
             
             if (color_mode_ != ColorMode::None) {
-                append_string(Terminal::color_code(color_mode_, cell.fg_r, cell.fg_g, cell.fg_b, true));
-                if (color_mode_ == ColorMode::BlockArt) {
-                    append_string(Terminal::color_code(color_mode_, cell.bg_r, cell.bg_g, cell.bg_b, false));
+                const bool need_fg = !has_active_color_ ||
+                    cell.fg_r != active_fg_r_ ||
+                    cell.fg_g != active_fg_g_ ||
+                    cell.fg_b != active_fg_b_;
+                if (need_fg) {
+                    append_string(Terminal::color_code(color_mode_, cell.fg_r, cell.fg_g, cell.fg_b, true));
+                    active_fg_r_ = cell.fg_r;
+                    active_fg_g_ = cell.fg_g;
+                    active_fg_b_ = cell.fg_b;
                 }
+                if (color_mode_ == ColorMode::BlockArt) {
+                    const bool need_bg = !has_active_color_ ||
+                        cell.bg_r != active_bg_r_ ||
+                        cell.bg_g != active_bg_g_ ||
+                        cell.bg_b != active_bg_b_;
+                    if (need_bg) {
+                        append_string(Terminal::color_code(color_mode_, cell.bg_r, cell.bg_g, cell.bg_b, false));
+                        active_bg_r_ = cell.bg_r;
+                        active_bg_g_ = cell.bg_g;
+                        active_bg_b_ = cell.bg_b;
+                    }
+                }
+                has_active_color_ = true;
             }
             
             int run_end = x;

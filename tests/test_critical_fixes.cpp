@@ -1,5 +1,5 @@
 #include <iostream>
-#include <cassert>
+#include "test_assert.hpp"
 #include <fstream>
 #include <algorithm>
 #include <filesystem>
@@ -35,12 +35,12 @@ Args parse(std::initializer_list<const char*> values) {
 
 void test_cli_validation_and_precedence() {
     std::cout << "Testing CLI validation and config precedence...\n";
-    assert(parse({"ascii-engine", "../media/clip..mp4", "-o", "../output/frame.txt"}).valid);
+    ASCII_TEST_ASSERT(parse({"ascii-engine", "../media/clip..mp4", "-o", "../output/frame.txt"}).valid);
 
-    assert(!parse({"ascii-engine", "--fps"}).valid);
-    assert(!parse({"ascii-engine", "--fps", "abc"}).valid);
-    assert(!parse({"ascii-engine", "--color", "invalid"}).valid);
-    assert(!parse({"ascii-engine", "--unknown"}).valid);
+    ASCII_TEST_ASSERT(!parse({"ascii-engine", "--fps"}).valid);
+    ASCII_TEST_ASSERT(!parse({"ascii-engine", "--fps", "abc"}).valid);
+    ASCII_TEST_ASSERT(!parse({"ascii-engine", "--color", "invalid"}).valid);
+    ASCII_TEST_ASSERT(!parse({"ascii-engine", "--unknown"}).valid);
 
     Config configured = Config::defaults();
     configured.selector.char_set = "line-art";
@@ -52,24 +52,24 @@ void test_cli_validation_and_precedence() {
     configured.debug.strict_memory = true;
 
     Args absent = parse({"ascii-engine", "input.jpg"});
-    assert(absent.valid);
+    ASCII_TEST_ASSERT(absent.valid);
     Config preserved = apply_cli_overrides(configured, absent);
-    assert(preserved.selector.char_set == "line-art");
-    assert(preserved.grid.scale_mode == "fill");
-    assert(!preserved.edge.use_hysteresis);
-    assert(!preserved.selector.use_orientation_matching);
-    assert(preserved.no_audio);
-    assert(preserved.debug.profile_live);
-    assert(preserved.debug.strict_memory);
+    ASCII_TEST_ASSERT(preserved.selector.char_set == "line-art");
+    ASCII_TEST_ASSERT(preserved.grid.scale_mode == "fill");
+    ASCII_TEST_ASSERT(!preserved.edge.use_hysteresis);
+    ASCII_TEST_ASSERT(!preserved.selector.use_orientation_matching);
+    ASCII_TEST_ASSERT(preserved.no_audio);
+    ASCII_TEST_ASSERT(preserved.debug.profile_live);
+    ASCII_TEST_ASSERT(preserved.debug.strict_memory);
 
     Args explicit_args = parse({"ascii-engine", "input.jpg", "--char-set", "blocks", "--scale", "stretch", "--no-hysteresis", "--no-orientation", "--fps", "24"});
-    assert(explicit_args.valid);
+    ASCII_TEST_ASSERT(explicit_args.valid);
     Config overridden = apply_cli_overrides(Config::defaults(), explicit_args);
-    assert(overridden.selector.char_set == "blocks");
-    assert(overridden.grid.scale_mode == "stretch");
-    assert(!overridden.edge.use_hysteresis);
-    assert(!overridden.selector.use_orientation_matching);
-    assert(overridden.fps == 24);
+    ASCII_TEST_ASSERT(overridden.selector.char_set == "blocks");
+    ASCII_TEST_ASSERT(overridden.grid.scale_mode == "stretch");
+    ASCII_TEST_ASSERT(!overridden.edge.use_hysteresis);
+    ASCII_TEST_ASSERT(!overridden.selector.use_orientation_matching);
+    ASCII_TEST_ASSERT(overridden.fps == 24);
 
     const auto config_path = std::filesystem::temp_directory_path() / "ascii_engine_precedence.toml";
     {
@@ -83,17 +83,17 @@ void test_cli_validation_and_precedence() {
                 "[debug]\nprofile_live = true\nstrict_memory = true\n";
     }
     const auto loaded = Config::load(config_path.string());
-    assert(loaded);
+    ASCII_TEST_ASSERT(loaded);
     Config from_file = *loaded;
     from_file = apply_cli_overrides(from_file, absent);
-    assert(from_file.selector.char_set == "line-art");
-    assert(from_file.grid.scale_mode == "fill");
-    assert(!from_file.edge.use_hysteresis);
-    assert(!from_file.selector.use_orientation_matching);
-    assert(std::abs(from_file.selector.weight_brightness - 0.45f) < 1e-6f);
-    assert(from_file.no_audio);
-    assert(from_file.debug.profile_live);
-    assert(from_file.debug.strict_memory);
+    ASCII_TEST_ASSERT(from_file.selector.char_set == "line-art");
+    ASCII_TEST_ASSERT(from_file.grid.scale_mode == "fill");
+    ASCII_TEST_ASSERT(!from_file.edge.use_hysteresis);
+    ASCII_TEST_ASSERT(!from_file.selector.use_orientation_matching);
+    ASCII_TEST_ASSERT(std::abs(from_file.selector.weight_brightness - 0.45f) < 1e-6f);
+    ASCII_TEST_ASSERT(from_file.no_audio);
+    ASCII_TEST_ASSERT(from_file.debug.profile_live);
+    ASCII_TEST_ASSERT(from_file.debug.strict_memory);
     std::filesystem::remove(config_path);
 
     std::cout << "[OK] CLI validation and config precedence test passed\n";
@@ -102,7 +102,7 @@ void test_cli_validation_and_precedence() {
 void test_config_numeric_validation() {
     Config config;
     std::string error;
-    assert(config.validate(error));
+    ASCII_TEST_ASSERT(config.validate(error));
     float* values[] = {
         &config.grid.char_aspect, &config.grid.quad_tree_variance_threshold,
         &config.edge.low_threshold, &config.edge.high_threshold, &config.edge.blur_sigma,
@@ -129,45 +129,45 @@ void test_config_numeric_validation() {
                               std::numeric_limits<float>::infinity(),
                               -std::numeric_limits<float>::infinity()}) {
             *value = invalid;
-            assert(!config.validate(error));
-            assert(!error.empty());
+            ASCII_TEST_ASSERT(!config.validate(error));
+            ASCII_TEST_ASSERT(!error.empty());
         }
         *value = original;
     }
-    assert(config.validate(error));
+    ASCII_TEST_ASSERT(config.validate(error));
 
     config.edge.contour_dog_sigma_inner = 1.0e-30f;
     config.edge.contour_dog_sigma_outer = 2.0e-30f;
-    assert(!config.validate(error));
+    ASCII_TEST_ASSERT(!config.validate(error));
     config = Config::defaults();
     for (float* sigma : {&config.edge.scale_sigma_0, &config.edge.scale_sigma_1,
                          &config.edge.contour_dog_sigma_inner, &config.edge.contour_dog_sigma_outer}) {
         const float original = *sigma;
         *sigma = 1.0e30f;
-        assert(!config.validate(error));
+        ASCII_TEST_ASSERT(!config.validate(error));
         *sigma = original;
     }
     for (float aspect : {0.0f, -1.0f, 1.0e-30f, 1.0e30f}) {
         config.grid.char_aspect = aspect;
-        assert(!config.validate(error));
+        ASCII_TEST_ASSERT(!config.validate(error));
     }
     config.grid.char_aspect = 1.0f / 32.0f;
-    assert(config.validate(error));
+    ASCII_TEST_ASSERT(config.validate(error));
     config.grid.char_aspect = 64.0f;
-    assert(config.validate(error));
+    ASCII_TEST_ASSERT(config.validate(error));
     config = Config::defaults();
     config.temporal.edge_exit_threshold = 0.8f;
     config.temporal.edge_enter_threshold = 0.2f;
-    assert(!config.validate(error));
+    ASCII_TEST_ASSERT(!config.validate(error));
     config.temporal.edge_enter_threshold = 1.1f;
-    assert(!config.validate(error));
+    ASCII_TEST_ASSERT(!config.validate(error));
     config = Config::defaults();
     config.temporal.motion_cap_pixels = std::numeric_limits<int>::max();
-    assert(!config.validate(error));
+    ASCII_TEST_ASSERT(!config.validate(error));
     config = Config::defaults();
     config.selector.weight_brightness = std::numeric_limits<float>::max();
     config.selector.weight_orientation = std::numeric_limits<float>::max();
-    assert(!config.validate(error));
+    ASCII_TEST_ASSERT(!config.validate(error));
 }
 
 void test_config_toml_validation() {
@@ -176,7 +176,7 @@ void test_config_toml_validation() {
         std::ofstream file(path);
         file << text;
         file.close();
-        assert(file);
+        ASCII_TEST_ASSERT(file);
         return Config::load(path.string());
     };
     for (const char* invalid : {
@@ -194,7 +194,7 @@ void test_config_toml_validation() {
              "[input]\nmode = \"\"\n", "[output]\nmode = \"video\"\n",
              "[output]\nmode = \"\"\n", "[color]\nquantization = \"rgb\"\n",
              "[color]\nquantization = \"\"\n"}) {
-        assert(!load_text(invalid));
+        ASCII_TEST_ASSERT(!load_text(invalid));
     }
     const auto loaded = load_text("config_version = 1\nfps = 24\nno_audio = true\n"
                                   "[grid]\ncols = 120\nrows = 40\nchar_aspect = 2\n"
@@ -203,12 +203,12 @@ void test_config_toml_validation() {
                                   "[input]\nmode = \"file\"\n"
                                   "[output]\nmode = \"terminal\"\n"
                                   "[color]\nmode = \"none\"\nquantization = \"oklab\"\n");
-    assert(loaded);
-    assert(loaded->fps == 24 && loaded->no_audio);
-    assert(loaded->grid.cols == 120 && loaded->grid.char_aspect == 2.0f);
-    assert(loaded->edge.blur_sigma == 1.5f);
-    assert(loaded->selector.char_set == "traditional");
-    assert(loaded->color.mode == ColorMode::None);
+    ASCII_TEST_ASSERT(loaded);
+    ASCII_TEST_ASSERT(loaded->fps == 24 && loaded->no_audio);
+    ASCII_TEST_ASSERT(loaded->grid.cols == 120 && loaded->grid.char_aspect == 2.0f);
+    ASCII_TEST_ASSERT(loaded->edge.blur_sigma == 1.5f);
+    ASCII_TEST_ASSERT(loaded->selector.char_set == "traditional");
+    ASCII_TEST_ASSERT(loaded->color.mode == ColorMode::None);
     std::filesystem::remove(path);
 }
 
@@ -216,28 +216,120 @@ void test_orientation_preset_precedence_and_hash() {
     for (const Args args : {
              parse({"ascii-engine", "--fast", "--no-orientation"}),
              parse({"ascii-engine", "--no-orientation", "--fast"})}) {
-        assert(args.valid);
+        ASCII_TEST_ASSERT(args.valid);
         const auto config = apply_cli_overrides(Config::defaults(), args);
-        assert(!config.selector.use_orientation_matching);
-        assert(!config.selector.use_simple_orientation);
+        ASCII_TEST_ASSERT(!config.selector.use_orientation_matching);
+        ASCII_TEST_ASSERT(!config.selector.use_simple_orientation);
     }
     Config config;
     config.selector.use_orientation_matching = false;
     config.selector.mode = "simple";
     const auto fast = apply_cli_overrides(config, parse({"ascii-engine", "--fast"}));
-    assert(!fast.selector.use_orientation_matching && !fast.selector.use_simple_orientation);
+    ASCII_TEST_ASSERT(!fast.selector.use_orientation_matching && !fast.selector.use_simple_orientation);
     const auto simple = apply_cli_overrides(config, parse({"ascii-engine", "--fast", "--simple-orientation"}));
-    assert(simple.selector.use_simple_orientation);
+    ASCII_TEST_ASSERT(simple.selector.use_simple_orientation);
     const auto original_hash = config.compute_hash();
     config.selector.use_simple_orientation = true;
-    assert(config.compute_hash() != original_hash);
+    ASCII_TEST_ASSERT(config.compute_hash() != original_hash);
     config = Config::defaults();
     const auto standard_hash = config.compute_hash();
     config.debug.enabled = true;
-    assert(config.compute_hash() != standard_hash);
+    ASCII_TEST_ASSERT(config.compute_hash() != standard_hash);
     const auto debug_hash = config.compute_hash();
     config.debug.mode = "grayscale";
-    assert(config.compute_hash() != debug_hash);
+    ASCII_TEST_ASSERT(config.compute_hash() != debug_hash);
+}
+
+void test_classic_profile_and_invert() {
+    std::cout << "Testing classic profile and invert flag...\n";
+
+    // CLI parsing
+    const Args classic_args = parse({"ascii-engine", "input.png", "--profile", "classic"});
+    ASCII_TEST_ASSERT(classic_args.valid && classic_args.profile == "classic" && !classic_args.invert_set);
+
+    const Args invert_args = parse({"ascii-engine", "input.png", "--invert"});
+    ASCII_TEST_ASSERT(invert_args.valid && invert_args.invert_set && invert_args.invert);
+
+    // Profile defaults
+    Config classic = Config::defaults();
+    classic.profile = "classic";
+    apply_content_profile(classic);
+    std::string error;
+    ASCII_TEST_ASSERT(classic.validate(error));
+    ASCII_TEST_ASSERT(classic.selector.char_set == "traditional");
+    ASCII_TEST_ASSERT(classic.selector.mode == "ramp");
+    ASCII_TEST_ASSERT(!classic.selector.use_orientation_matching);
+    ASCII_TEST_ASSERT(!classic.selector.use_simple_orientation);
+    ASCII_TEST_ASSERT(!classic.selector.enable_frequency_matching);
+    ASCII_TEST_ASSERT(!classic.selector.enable_gabor_texture);
+    ASCII_TEST_ASSERT(!classic.edge.contours_enabled);
+    ASCII_TEST_ASSERT(!classic.edge.multi_scale);
+    ASCII_TEST_ASSERT(!classic.edge.adaptive_scale_selection);
+    ASCII_TEST_ASSERT(!classic.edge.use_anisotropic_diffusion);
+    ASCII_TEST_ASSERT(classic.color.mode == ColorMode::None);
+    ASCII_TEST_ASSERT(!classic.temporal.use_wavelet_flicker);
+    ASCII_TEST_ASSERT(!classic.temporal.use_phase_correlation);
+    ASCII_TEST_ASSERT(classic.temporal.motion_cap_pixels == 0);
+    ASCII_TEST_ASSERT(!classic.grid.quad_tree_adaptive);
+    ASCII_TEST_ASSERT(!classic.color.use_bilateral_grid);
+    ASCII_TEST_ASSERT(classic.color.block_spectral_palette == 0);
+
+    // Precedence: explicit CLI flags override profile; --fast preserves ramp mode
+    const Args charset_override = parse({"ascii-engine", "input.png", "--profile", "classic", "--char-set", "basic"});
+    ASCII_TEST_ASSERT(charset_override.valid);
+    Config with_basic = apply_cli_overrides(classic, charset_override);
+    ASCII_TEST_ASSERT(with_basic.selector.char_set == "basic");
+    ASCII_TEST_ASSERT(with_basic.selector.mode == "ramp");
+
+    const Args color_override = parse({"ascii-engine", "input.png", "--profile", "classic", "--color", "truecolor"});
+    ASCII_TEST_ASSERT(color_override.valid);
+    Config with_color = apply_cli_overrides(classic, color_override);
+    ASCII_TEST_ASSERT(with_color.color.mode == ColorMode::Truecolor);
+    ASCII_TEST_ASSERT(with_color.selector.mode == "ramp");
+
+    const Args invert_override = parse({"ascii-engine", "input.png", "--profile", "classic", "--invert"});
+    ASCII_TEST_ASSERT(invert_override.valid);
+    Config with_invert = apply_cli_overrides(classic, invert_override);
+    ASCII_TEST_ASSERT(with_invert.selector.invert);
+    ASCII_TEST_ASSERT(with_invert.selector.mode == "ramp");
+    ASCII_TEST_ASSERT(with_invert.color.mode == ColorMode::None);
+
+    const Args fast_override = parse({"ascii-engine", "input.png", "--profile", "classic", "--fast"});
+    ASCII_TEST_ASSERT(fast_override.valid);
+    Config with_fast = apply_cli_overrides(classic, fast_override);
+    ASCII_TEST_ASSERT(with_fast.selector.mode == "ramp");
+    ASCII_TEST_ASSERT(!with_fast.selector.use_simple_orientation);
+
+    // Hash sensitivity
+    const auto default_hash = Config::defaults().compute_hash();
+    const auto classic_hash = classic.compute_hash();
+    ASCII_TEST_ASSERT(classic_hash != default_hash);
+    ASCII_TEST_ASSERT(with_invert.compute_hash() != classic_hash);
+
+    // TOML loading & strict validation
+    const auto path = std::filesystem::temp_directory_path() / "ascii_engine_classic_config.toml";
+    const auto load_text = [&](const char* text) {
+        std::ofstream file(path);
+        file << text;
+        file.close();
+        ASCII_TEST_ASSERT(file);
+        return Config::load(path.string());
+    };
+    const auto loaded = load_text("profile = \"classic\"\n[selector]\nmode = \"ramp\"\ninvert = true\n");
+    ASCII_TEST_ASSERT(loaded);
+    ASCII_TEST_ASSERT(loaded->profile == "classic");
+    ASCII_TEST_ASSERT(loaded->selector.mode == "ramp");
+    ASCII_TEST_ASSERT(loaded->selector.invert);
+    ASCII_TEST_ASSERT(loaded->selector.char_set == "traditional");
+    ASCII_TEST_ASSERT(loaded->color.mode == ColorMode::None);
+    ASCII_TEST_ASSERT(!loaded->edge.contours_enabled);
+
+    ASCII_TEST_ASSERT(!load_text("[selector]\ninvert = 1\n"));
+    ASCII_TEST_ASSERT(!load_text("[selector]\nmode = \"bogus\"\n"));
+    ASCII_TEST_ASSERT(!load_text("profile = \"bogus\"\n"));
+    std::filesystem::remove(path);
+
+    std::cout << "[OK] Classic profile and invert test passed\n";
 }
 
 void test_temporal_initialization() {
@@ -248,18 +340,18 @@ void test_temporal_initialization() {
     
     // Test that both smoothing methods set initialized flag properly
     float lum1 = smoother.smooth_luminance(0, 0.5f);
-    assert(smoother.frame_state()[0].initialized);
-    assert(lum1 == 0.5f);
+    ASCII_TEST_ASSERT(smoother.frame_state()[0].initialized);
+    ASCII_TEST_ASSERT(lum1 == 0.5f);
     float edge_after_lum = smoother.smooth_edge_strength(0, 0.3f);
     float coherence_after_lum = smoother.smooth_coherence(0, 0.7f);
-    assert(edge_after_lum == 0.3f);
-    assert(coherence_after_lum == 0.7f);
+    ASCII_TEST_ASSERT(edge_after_lum == 0.3f);
+    ASCII_TEST_ASSERT(coherence_after_lum == 0.7f);
     
     // Reset for edge test
     smoother.reset();
     float edge1 = smoother.smooth_edge_strength(0, 0.3f);
-    assert(smoother.frame_state()[0].initialized);
-    assert(edge1 == 0.3f);
+    ASCII_TEST_ASSERT(smoother.frame_state()[0].initialized);
+    ASCII_TEST_ASSERT(edge1 == 0.3f);
     
     std::cout << "[OK] Temporal initialization test passed\n";
 }
@@ -273,8 +365,8 @@ void test_current_frame_hysteresis_and_orientation_controls() {
     smoother.initialize(1, 1);
     smoother.update_glyph_with_loss(0, 'A', 0.9f, 0.1f);
     smoother.begin_frame();
-    assert(smoother.should_change_glyph_with_loss(0, 'B', 0.2f, 0.8f, 0.05f));
-    assert(!smoother.should_change_glyph_with_loss(0, 'B', 0.7f, 0.5f, 0.05f));
+    ASCII_TEST_ASSERT(smoother.should_change_glyph_with_loss(0, 'B', 0.2f, 0.8f, 0.05f));
+    ASCII_TEST_ASSERT(!smoother.should_change_glyph_with_loss(0, 'B', 0.7f, 0.5f, 0.05f));
 
     CharSelector::Config selector_config;
     selector_config.loss_weights.brightness = 0.0f;
@@ -290,28 +382,28 @@ void test_current_frame_hysteresis_and_orientation_controls() {
     glyph_stats.orientation_hist.assign(8, 0.0f);
     glyph_stats.orientation_hist[2] = 1.0f;
     CharSelector enabled(selector_config);
-    assert(enabled.compute_loss(cell_stats, glyph_stats) > 0.9f);
+    ASCII_TEST_ASSERT(enabled.compute_loss(cell_stats, glyph_stats) > 0.9f);
     selector_config.use_orientation_matching = false;
     CharSelector disabled(selector_config);
-    assert(disabled.compute_loss(cell_stats, glyph_stats) == 0.0f);
+    ASCII_TEST_ASSERT(disabled.compute_loss(cell_stats, glyph_stats) == 0.0f);
 
     FontLoader loader;
-    assert(loader.load_system_fallback(16.0f).success());
+    ASCII_TEST_ASSERT(loader.load_system_fallback(16.0f).success());
     GlyphCache cache;
     const std::vector<uint32_t> requested_glyphs = {' ', '-', '|', '/', '\\'};
-    assert(cache.initialize(&loader, requested_glyphs, 8, 16));
+    ASCII_TEST_ASSERT(cache.initialize(&loader, requested_glyphs, 8, 16));
     const auto* space = cache.get_bitmap(' ');
-    assert(space && space->width == 8 && space->height == 16);
-    assert(std::all_of(space->pixels.begin(), space->pixels.end(), [](uint8_t v) { return v == 0; }));
-    assert(cache.get_bitmap(0x2580));
-    assert(cache.get_bitmap(0x2599));
+    ASCII_TEST_ASSERT(space && space->width == 8 && space->height == 16);
+    ASCII_TEST_ASSERT(std::all_of(space->pixels.begin(), space->pixels.end(), [](uint8_t v) { return v == 0; }));
+    ASCII_TEST_ASSERT(cache.get_bitmap(0x2580));
+    ASCII_TEST_ASSERT(cache.get_bitmap(0x2599));
     const auto selectable_glyphs = cache.get_by_brightness();
-    assert(selectable_glyphs.size() == requested_glyphs.size());
-    assert(std::all_of(selectable_glyphs.begin(), selectable_glyphs.end(), [&](uint32_t cp) {
+    ASCII_TEST_ASSERT(selectable_glyphs.size() == requested_glyphs.size());
+    ASCII_TEST_ASSERT(std::all_of(selectable_glyphs.begin(), selectable_glyphs.end(), [&](uint32_t cp) {
         return std::find(requested_glyphs.begin(), requested_glyphs.end(), cp) != requested_glyphs.end();
     }));
     const auto edge_glyphs = cache.get_edge_glyphs();
-    assert(std::all_of(edge_glyphs.begin(), edge_glyphs.end(), [&](uint32_t cp) {
+    ASCII_TEST_ASSERT(std::all_of(edge_glyphs.begin(), edge_glyphs.end(), [&](uint32_t cp) {
         return std::find(requested_glyphs.begin(), requested_glyphs.end(), cp) != requested_glyphs.end();
     }));
 
@@ -319,10 +411,10 @@ void test_current_frame_hysteresis_and_orientation_controls() {
     selector_config.use_orientation_matching = false;
     CharSelector simple(selector_config);
     simple.set_cache(&cache);
-    assert(simple.select_edge_simple(0.0f).codepoint == static_cast<uint32_t>('|'));
+    ASCII_TEST_ASSERT(simple.select_edge_simple(0.0f).codepoint == static_cast<uint32_t>('|'));
     constexpr float kPi = 3.14159265358979323846f;
-    assert(simple.select_edge_simple(0.5f * kPi).codepoint == static_cast<uint32_t>('-'));
-    assert(simple.select_edge_simple(kPi).codepoint == static_cast<uint32_t>('|'));
+    ASCII_TEST_ASSERT(simple.select_edge_simple(0.5f * kPi).codepoint == static_cast<uint32_t>('-'));
+    ASCII_TEST_ASSERT(simple.select_edge_simple(kPi).codepoint == static_cast<uint32_t>('|'));
 
     std::cout << "[OK] Current-frame hysteresis and orientation controls test passed\n";
 }
@@ -330,10 +422,10 @@ void test_current_frame_hysteresis_and_orientation_controls() {
 void test_dither_error_propagation() {
     DitherBuffer buffer(3, 2);
     buffer.distribute_error_serpentine(1, 0, true, 0.16f, 0.0f, 0.0f);
-    assert(std::abs(buffer.get_error_r(2, 0) - 0.07f) < 1e-6f);
-    assert(std::abs(buffer.get_error_r(0, 1) - 0.03f) < 1e-6f);
-    assert(std::abs(buffer.get_error_r(1, 1) - 0.05f) < 1e-6f);
-    assert(std::abs(buffer.get_error_r(2, 1) - 0.01f) < 1e-6f);
+    ASCII_TEST_ASSERT(std::abs(buffer.get_error_r(2, 0) - 0.07f) < 1e-6f);
+    ASCII_TEST_ASSERT(std::abs(buffer.get_error_r(0, 1) - 0.03f) < 1e-6f);
+    ASCII_TEST_ASSERT(std::abs(buffer.get_error_r(1, 1) - 0.05f) < 1e-6f);
+    ASCII_TEST_ASSERT(std::abs(buffer.get_error_r(2, 1) - 0.01f) < 1e-6f);
 }
 
 class CountingSource final : public FrameSource {
@@ -354,10 +446,10 @@ public:
 void test_pause_does_not_advance_source() {
     CountingSource source;
     FrameBuffer frame;
-    assert(read_frame_if_ready(source, true, frame) == FrameReadStatus::Paused);
-    assert(source.read_count == 0);
-    assert(read_frame_if_ready(source, false, frame) == FrameReadStatus::Frame);
-    assert(source.read_count == 1);
+    ASCII_TEST_ASSERT(read_frame_if_ready(source, true, frame) == FrameReadStatus::Paused);
+    ASCII_TEST_ASSERT(source.read_count == 0);
+    ASCII_TEST_ASSERT(read_frame_if_ready(source, false, frame) == FrameReadStatus::Frame);
+    ASCII_TEST_ASSERT(source.read_count == 1);
 }
 
 void test_motion_confidence_decay_affects_reuse() {
@@ -397,10 +489,10 @@ void test_motion_confidence_decay_affects_reuse() {
             }
         }
     }
-    assert(before > 0.01f);
+    ASCII_TEST_ASSERT(before > 0.01f);
     estimator.compute_flow(previous, current);
     const float after = estimator.get_motion(best_x, best_y).confidence;
-    assert(std::abs(after - before * 0.5f) < 1e-5f);
+    ASCII_TEST_ASSERT(std::abs(after - before * 0.5f) < 1e-5f);
 }
 
 int edge_count(const EdgeData& edges) {
@@ -433,7 +525,7 @@ void test_edge_controls_are_effective() {
         sharp_sum += sharp.magnitude.data()[i];
         blurred_sum += blurred.magnitude.data()[i];
     }
-    assert(std::abs(sharp_sum - blurred_sum) > 1.0);
+    ASCII_TEST_ASSERT(std::abs(sharp_sum - blurred_sum) > 1.0);
 
     config.blur_sigma = 0.1f;
     config.scale_variance_floor = 0.0f;
@@ -448,7 +540,7 @@ void test_edge_controls_are_effective() {
     for (size_t i = 0; i < fine_scale.magnitude.size_in_elements(); ++i) {
         scale_difference += std::abs(fine_scale.magnitude.data()[i] - coarse_scale.magnitude.data()[i]);
     }
-    assert(scale_difference > 0.1);
+    ASCII_TEST_ASSERT(scale_difference > 0.1);
 
     config.scale_variance_floor = 0.0005f;
     config.scale_variance_ceil = 0.02f;
@@ -459,7 +551,7 @@ void test_edge_controls_are_effective() {
     config.high_threshold = 0.8f;
     detector.set_config(config);
     const int high_threshold_count = edge_count(detector.detect(image));
-    assert(low_threshold_count > high_threshold_count);
+    ASCII_TEST_ASSERT(low_threshold_count > high_threshold_count);
 
     config.high_threshold = 0.001f;
     config.global_percentile = 0.9f;
@@ -471,7 +563,7 @@ void test_edge_controls_are_effective() {
     config.adaptive_mode = "hybrid";
     detector.set_config(config);
     const int hybrid_count = edge_count(detector.detect(image));
-    assert(local_count != hybrid_count);
+    ASCII_TEST_ASSERT(local_count != hybrid_count);
 }
 
 void test_runtime_cache_local_motion_and_area_downsample() {
@@ -480,17 +572,17 @@ void test_runtime_cache_local_motion_and_area_downsample() {
     PipelineRuntimeCache::Query query;
     query.reuse_limit = 4;
     query.still_threshold = 1.0f;
-    assert(!cache.begin_frame(first, query).reuse_pipeline_result);
+    ASCII_TEST_ASSERT(!cache.begin_frame(first, query).reuse_pipeline_result);
     Pipeline::Result cached_result;
     cached_result.cell_stats.resize(1);
     cache.commit_processed_result(cached_result, true, true, false);
-    assert(cache.begin_frame(first, query).reuse_pipeline_result);
+    ASCII_TEST_ASSERT(cache.begin_frame(first, query).reuse_pipeline_result);
 
     FrameBuffer localized = first;
     localized.set_pixel(63, 63, Color(255, 255, 255));
     const auto changed = cache.begin_frame(localized, query);
-    assert(!changed.reuse_pipeline_result);
-    assert(!changed.reuse_cell_stats);
+    ASCII_TEST_ASSERT(!changed.reuse_pipeline_result);
+    ASCII_TEST_ASSERT(!changed.reuse_cell_stats);
 
     FrameBuffer checker(64, 64);
     for (int y = 0; y < 64; ++y) {
@@ -509,7 +601,7 @@ void test_runtime_cache_local_motion_and_area_downsample() {
     Pipeline pipeline(pipeline_config);
     const auto result = pipeline.process(checker);
     for (size_t i = 0; i < result.luminance.size_in_elements(); ++i) {
-        assert(std::abs(result.luminance.data()[i] - 0.5f) < 0.01f);
+        ASCII_TEST_ASSERT(std::abs(result.luminance.data()[i] - 0.5f) < 0.01f);
     }
 }
 
@@ -527,14 +619,14 @@ void test_bilateral_spatial_resolution_and_checked_allocations() {
     config.spatial_bins = 8;
     BilateralGrid coarse(config);
     coarse.build(cells, 80, 20);
-    assert(coarse.valid());
-    assert(coarse.grid_cols() == 8);
-    assert(coarse.grid_rows() == 2);
+    ASCII_TEST_ASSERT(coarse.valid());
+    ASCII_TEST_ASSERT(coarse.grid_cols() == 8);
+    ASCII_TEST_ASSERT(coarse.grid_rows() == 2);
     config.spatial_bins = 40;
     BilateralGrid fine(config);
     fine.build(cells, 80, 20);
-    assert(fine.grid_cols() == 40);
-    assert(fine.grid_rows() == 10);
+    ASCII_TEST_ASSERT(fine.grid_cols() == 40);
+    ASCII_TEST_ASSERT(fine.grid_rows() == 10);
 
     bool threw = false;
     try {
@@ -542,7 +634,7 @@ void test_bilateral_spatial_resolution_and_checked_allocations() {
     } catch (const std::invalid_argument&) {
         threw = true;
     }
-    assert(threw);
+    ASCII_TEST_ASSERT(threw);
 }
 
 float temporal_step_after_one_second(float fps) {
@@ -565,10 +657,10 @@ void test_frame_rate_invariant_temporal_and_motion_reference() {
     const float at_24 = temporal_step_after_one_second(24.0f);
     const float at_30 = temporal_step_after_one_second(30.0f);
     const float at_60 = temporal_step_after_one_second(60.0f);
-    assert(std::abs(at_15 - at_24) < 1e-5f);
-    assert(std::abs(at_24 - at_30) < 1e-5f);
-    assert(std::abs(at_15 - at_30) < 1e-5f);
-    assert(std::abs(at_30 - at_60) < 1e-5f);
+    ASCII_TEST_ASSERT(std::abs(at_15 - at_24) < 1e-5f);
+    ASCII_TEST_ASSERT(std::abs(at_24 - at_30) < 1e-5f);
+    ASCII_TEST_ASSERT(std::abs(at_15 - at_30) < 1e-5f);
+    ASCII_TEST_ASSERT(std::abs(at_30 - at_60) < 1e-5f);
 
     TemporalSmoother smoother;
     smoother.initialize(2, 1);
@@ -577,15 +669,15 @@ void test_frame_rate_invariant_temporal_and_motion_reference() {
     smoother.begin_frame();
     smoother.set_motion_offset(1, 1.0f, 0.0f);
     smoother.update_glyph_with_loss(0, 'C', 1.0f, 0.0f);
-    assert(smoother.reference_glyph(1) == static_cast<uint32_t>('A'));
+    ASCII_TEST_ASSERT(smoother.reference_glyph(1) == static_cast<uint32_t>('A'));
 }
 
 void test_exhaustive_glyph_selection_scene_cut_and_render_tolerance() {
     FontLoader loader;
-    assert(loader.load_system_fallback(16.0f).success());
+    ASCII_TEST_ASSERT(loader.load_system_fallback(16.0f).success());
     GlyphCache cache;
     const auto codepoints = CharSet::get_set("basic");
-    assert(cache.initialize(&loader, codepoints, 8, 16));
+    ASCII_TEST_ASSERT(cache.initialize(&loader, codepoints, 8, 16));
 
     CharSelector::Config selector_config;
     selector_config.transition_penalty = 0.0f;
@@ -607,17 +699,17 @@ void test_exhaustive_glyph_selection_scene_cut_and_render_tolerance() {
                 exhaustive_glyph = glyph;
             }
         }
-        assert(selected.codepoint == exhaustive_glyph);
-        assert(std::abs(selected.loss - exhaustive_loss) < 1e-6f);
+        ASCII_TEST_ASSERT(selected.codepoint == exhaustive_glyph);
+        ASCII_TEST_ASSERT(std::abs(selected.loss - exhaustive_loss) < 1e-6f);
     }
 
     TemporalSmoother smoother;
     smoother.initialize(1, 1);
     smoother.update_glyph_with_loss(0, ' ', 1.0f, 0.0f);
     smoother.begin_frame();
-    assert(smoother.should_change_glyph_with_loss(0, '#', 0.0f, 1.0f, 0.0f));
+    ASCII_TEST_ASSERT(smoother.should_change_glyph_with_loss(0, '#', 0.0f, 1.0f, 0.0f));
     smoother.update_glyph_with_loss(0, '#', 1.0f, 0.0f);
-    assert(smoother.frame_state()[0].last_glyph == static_cast<uint32_t>('#'));
+    ASCII_TEST_ASSERT(smoother.frame_state()[0].last_glyph == static_cast<uint32_t>('#'));
 
     BitmapRenderer renderer;
     renderer.set_cache(&cache);
@@ -629,7 +721,7 @@ void test_exhaustive_glyph_selection_scene_cut_and_render_tolerance() {
     for (int y = 0; y < blank_image.height(); ++y) {
         for (int x = 0; x < blank_image.width(); ++x) {
             const Color pixel = blank_image.get_pixel(x, y);
-            assert(pixel.r == 0 && pixel.g == 0 && pixel.b == 0);
+            ASCII_TEST_ASSERT(pixel.r == 0 && pixel.g == 0 && pixel.b == 0);
         }
     }
 
@@ -646,7 +738,7 @@ void test_exhaustive_glyph_selection_scene_cut_and_render_tolerance() {
             if (pixel.r > 180 && pixel.g < 40 && pixel.b < 40) ++red_pixels;
         }
     }
-    assert(red_pixels >= block_image.width() * block_image.height() / 2);
+    ASCII_TEST_ASSERT(red_pixels >= block_image.width() * block_image.height() / 2);
 }
 
 void test_edge_bounds_checking() {
@@ -673,9 +765,9 @@ void test_edge_bounds_checking() {
     auto edges = detector.detect(test_img);
     
     // Should not crash and should produce valid results
-    assert(!edges.magnitude.empty());
-    assert(edges.magnitude.width() == 3);
-    assert(edges.magnitude.height() == 3);
+    ASCII_TEST_ASSERT(!edges.magnitude.empty());
+    ASCII_TEST_ASSERT(edges.magnitude.width() == 3);
+    ASCII_TEST_ASSERT(edges.magnitude.height() == 3);
     
     std::cout << "[OK] Edge bounds checking test passed\n";
 }
@@ -686,12 +778,12 @@ void test_font_validation() {
     // Test font loader with invalid file
     FontLoader loader;
     auto result = loader.load("nonexistent_font.ttf");
-    assert(!result.success());
+    ASCII_TEST_ASSERT(!result.success());
     
     // Test font loader with invalid data in memory (too small)
     uint8_t small_data[] = {0x00, 0x01, 0x00, 0x00}; // TrueType signature but tiny
     auto mem_result = loader.load_from_memory(small_data, 4);
-    assert(!mem_result.success());
+    ASCII_TEST_ASSERT(!mem_result.success());
     
     std::cout << "[OK] Font validation test passed\n";
 }
@@ -714,6 +806,7 @@ int main() {
         test_config_numeric_validation();
         test_config_toml_validation();
         test_orientation_preset_precedence_and_hash();
+        test_classic_profile_and_invert();
         test_edge_bounds_checking();
         test_font_validation();
         
