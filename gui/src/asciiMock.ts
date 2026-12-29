@@ -197,8 +197,16 @@ function applyColorMode(
 
 export function renderMockPreview(options: RenderOptions): PreviewResponse {
   const start = performance.now();
-  const cols = Math.max(24, Math.min(200, Math.round(options.cols)));
-  const rows = Math.max(12, Math.min(100, Math.round(options.rows)));
+  let cols = Math.max(20, Math.min(200, Math.round(options.cols)));
+  let rows = Math.max(10, Math.min(100, Math.round(options.rows)));
+  if (options.discord) {
+    while (rows * (cols + 1) + 7 > 1998 && rows > 10) {
+      rows -= 1;
+    }
+    while (rows * (cols + 1) + 7 > 1998 && cols > 20) {
+      cols -= 1;
+    }
+  }
   const seed = seedFromPath(options.inputPath);
   const ramp = getRamp(options.charSet);
 
@@ -256,6 +264,7 @@ export function renderMockPreview(options: RenderOptions): PreviewResponse {
     options.inputPath.replace(/^sample:\/\//, "images/"),
     `-c ${cols}`,
     `-r ${rows}`,
+    options.discord ? "--discord" : "",
     options.profile ? `--profile ${options.profile}` : "",
     `--char-set ${options.charSet}`,
     `--color ${options.colorMode}`,

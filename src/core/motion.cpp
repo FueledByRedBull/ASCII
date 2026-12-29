@@ -468,23 +468,81 @@ void compute_sparse_block_matching_flow(const FloatImage& prev,
             int best_dx = 0;
             int best_dy = 0;
 
-            for (int dy = -search_radius; dy <= search_radius; ++dy) {
-                for (int dx = -search_radius; dx <= search_radius; ++dx) {
-                    float sad = 0.0f;
-                    for (int ky = -block_radius; ky <= block_radius; ++ky) {
-                        const float* row_a = a + static_cast<size_t>(y + ky) * w;
-                        const float* row_b = b + static_cast<size_t>(y + dy + ky) * w;
-                        for (int kx = -block_radius; kx <= block_radius; ++kx) {
-                            sad += std::abs(row_a[x + kx] - row_b[x + dx + kx]);
+            if (block_radius == 2) {
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+                const __m128 sign_mask = _mm_set1_ps(-0.0f);
+                for (int dy = -search_radius; dy <= search_radius; ++dy) {
+                    for (int dx = -search_radius; dx <= search_radius; ++dx) {
+                        __m128 acc4 = _mm_setzero_ps();
+                        float acc1 = 0.0f;
+                        bool pruned = false;
+                        for (int ky = -2; ky <= 2; ++ky) {
+                            const float* ra = a + static_cast<size_t>(y + ky) * w + x - 2;
+                            const float* rb = b + static_cast<size_t>(y + dy + ky) * w + x + dx - 2;
+                            const __m128 diff = _mm_andnot_ps(sign_mask, _mm_sub_ps(_mm_loadu_ps(ra), _mm_loadu_ps(rb)));
+                            acc4 = _mm_add_ps(acc4, diff);
+                            acc1 += std::abs(ra[4] - rb[4]);
+                            if (ky == 0) {
+                                alignas(16) float tmp[4];
+                                _mm_store_ps(tmp, acc4);
+                                const float partial = tmp[0] + tmp[1] + tmp[2] + tmp[3] + acc1;
+                                if (partial >= best_cost) {
+                                    pruned = true;
+                                    break;
+                                }
+                            }
                         }
-                        if (sad >= best_cost) {
-                            break;
+                        if (!pruned) {
+                            alignas(16) float tmp[4];
+                            _mm_store_ps(tmp, acc4);
+                            const float sad = tmp[0] + tmp[1] + tmp[2] + tmp[3] + acc1;
+                            if (sad < best_cost) {
+                                best_cost = sad;
+                                best_dx = dx;
+                                best_dy = dy;
+                            }
                         }
                     }
-                    if (sad < best_cost) {
-                        best_cost = sad;
-                        best_dx = dx;
-                        best_dy = dy;
+                }
+#else
+                for (int dy = -search_radius; dy <= search_radius; ++dy) {
+                    for (int dx = -search_radius; dx <= search_radius; ++dx) {
+                        float sad = 0.0f;
+                        for (int ky = -2; ky <= 2; ++ky) {
+                            const float* row_a = a + static_cast<size_t>(y + ky) * w;
+                            const float* row_b = b + static_cast<size_t>(y + dy + ky) * w;
+                            for (int kx = -2; kx <= 2; ++kx) {
+                                sad += std::abs(row_a[x + kx] - row_b[x + dx + kx]);
+                            }
+                            if (sad >= best_cost) break;
+                        }
+                        if (sad < best_cost) {
+                            best_cost = sad;
+                            best_dx = dx;
+                            best_dy = dy;
+                        }
+                    }
+                }
+#endif
+            } else {
+                for (int dy = -search_radius; dy <= search_radius; ++dy) {
+                    for (int dx = -search_radius; dx <= search_radius; ++dx) {
+                        float sad = 0.0f;
+                        for (int ky = -block_radius; ky <= block_radius; ++ky) {
+                            const float* row_a = a + static_cast<size_t>(y + ky) * w;
+                            const float* row_b = b + static_cast<size_t>(y + dy + ky) * w;
+                            for (int kx = -block_radius; kx <= block_radius; ++kx) {
+                                sad += std::abs(row_a[x + kx] - row_b[x + dx + kx]);
+                            }
+                            if (sad >= best_cost) {
+                                break;
+                            }
+                        }
+                        if (sad < best_cost) {
+                            best_cost = sad;
+                            best_dx = dx;
+                            best_dy = dy;
+                        }
                     }
                 }
             }

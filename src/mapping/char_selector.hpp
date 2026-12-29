@@ -3,6 +3,7 @@
 #include "core/types.hpp"
 #include "glyph/glyph_cache.hpp"
 #include "core/temporal.hpp"
+#include <array>
 #include <vector>
 #include <cstdint>
 
@@ -63,8 +64,32 @@ public:
     float compute_transition_cost(uint32_t from_glyph, uint32_t to_glyph) const;
     
 private:
+    struct PreparedGlyph {
+        uint32_t codepoint = 0;
+        float brightness = 0.0f;
+        float contrast = 0.0f;
+        std::array<float, 4> ori_folded{};
+        float ori_folded_norm_sq = 0.0f;
+        uint8_t ori_folded_bins = 0;
+        std::array<float, 8> ori_raw{};
+        float ori_raw_norm_sq = 0.0f;
+        uint8_t ori_raw_bins = 0;
+        std::array<float, 8> freq{};
+        uint8_t freq_bins = 0;
+        std::array<float, 8> tex{};
+        uint8_t tex_bins = 0;
+        bool is_good_edge = false;
+    };
+
     Config config_;
     GlyphCache* cache_ = nullptr;
+    std::vector<PreparedGlyph> prepared_all_;
+    std::vector<int> prepared_edge_indices_;
+    std::array<int, 128> ascii_prepared_idx_{};
+
+    void rebuild_prepared_table();
+    const PreparedGlyph* find_prepared(uint32_t codepoint) const;
+    float transition_cost_prepared(const PreparedGlyph* from_g, const PreparedGlyph& to_g) const;
     
     std::vector<float> compute_orientation_hist(float orientation, int bins) const;
     float orientation_hist_distance(const std::vector<float>& a, const std::vector<float>& b) const;

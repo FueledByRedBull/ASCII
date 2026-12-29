@@ -313,4 +313,50 @@ int play_replay(const std::string& path, const std::string& output_target, Color
     return result;
 }
 
+int discord_codeblock_char_count(int cols, int rows) {
+    if (cols <= 0 || rows <= 0) return kDiscordCodeblockOverhead;
+    return rows * (cols + 1) - 1 + kDiscordCodeblockOverhead;
+}
+
+void fit_discord_grid(int src_w, int src_h, float char_aspect,
+                      int max_cols, int max_rows,
+                      int& out_cols, int& out_rows,
+                      int payload_budget) {
+    const int budget = std::clamp(payload_budget, 16, kDiscordMaxMessageChars - kDiscordCodeblockOverhead);
+    const int cap_cols = std::clamp(max_cols > 0 ? max_cols : 120, 1, 500);
+    const int cap_rows = std::clamp(max_rows > 0 ? max_rows : 60, 1, 200);
+    const double aspect = (src_w > 0 && src_h > 0)
+        ? (static_cast<double>(src_w) / static_cast<double>(src_h))
+        : (16.0 / 9.0);
+    const double eff_char_aspect = (std::isfinite(char_aspect) && char_aspect > 0.1f)
+        ? static_cast<double>(std::clamp(char_aspect, 0.5f, 4.0f))
+        : 2.0;
+    const double target_ratio = std::max(0.1, aspect * eff_char_aspect);
+
+    int best_cols = 1;
+    int best_rows = 1;
+    double best_score = -1.0;
+
+    for (int r = 1; r <= cap_rows; ++r) {
+        const int c_budget = (budget + 1) / r - 1;
+        if (c_budget < 1) break;
+        const int c_lim = std::min(cap_cols, c_budget);
+        const int c_ideal = static_cast<int>(std::lround(static_cast<double>(r) * target_ratio));
+        const int c = std::clamp(c_ideal, 1, c_lim);
+        const double ratio = static_cast<double>(c) / static_cast<double>(r);
+        const double rel_err = std::abs(ratio - target_ratio) / target_ratio;
+        const double area = static_cast<double>(c) * static_cast<double>(r);
+        // Strongly prefer matching aspect ratio while maximizing detail inside the 2,000-char cap.
+        const double score = area / (1.0 + 4.0 * rel_err * rel_err);
+        if (score > best_score) {
+            best_score = score;
+            best_cols = c;
+            best_rows = r;
+        }
+    }
+
+    out_cols = best_cols;
+    out_rows = best_rows;
+}
+
 }  // namespace ascii

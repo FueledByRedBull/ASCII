@@ -168,6 +168,26 @@ public:
     void clear() {
         std::fill(data_.begin(), data_.end(), 0.0f);
     }
+
+    // Resizes storage while preserving existing heap capacity to avoid repeated OS page allocations.
+    void resize_reuse(int w, int h) {
+        const size_t n = checked_image_size(w, h);
+        width_ = w;
+        height_ = h;
+        if (data_.size() != n) {
+            data_.resize(n);
+        }
+    }
+
+    void resize_zero(int w, int h) {
+        const size_t n = checked_image_size(w, h);
+        width_ = w;
+        height_ = h;
+        data_.resize(n);
+        if (n > 0) {
+            std::memset(data_.data(), 0, n * sizeof(float));
+        }
+    }
     
     static FloatImage from_rgba(const uint8_t* rgba, int w, int h) {
         if (!rgba && checked_image_size(w, h) != 0) {

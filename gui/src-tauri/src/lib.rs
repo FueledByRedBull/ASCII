@@ -1,3 +1,5 @@
+mod embedded_engine;
+
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -23,6 +25,8 @@ struct EngineCapabilities {
     supports_classic_profile: bool,
     supports_invert: bool,
     supports_contours_flag: bool,
+    supports_discord: bool,
+    supports_text_out: bool,
     supports_png: Option<bool>,
 }
 
@@ -63,6 +67,8 @@ pub struct RenderOptions {
     pub input_path: String,
     pub cols: u32,
     pub rows: u32,
+    #[serde(default)]
+    pub discord: bool,
     pub char_set: String,
     pub color_mode: String,
     pub profile: Option<String>,
@@ -146,11 +152,11 @@ fn find_repo_candidate(relative: &str) -> Option<PathBuf> {
     None
 }
 
-fn resolve_engine_path() -> Option<PathBuf> {
+fn resolve_engine_path_result() -> Result<PathBuf, String> {
     if let Some(override_bin) = std::env::var_os("ASCII_ENGINE_BIN") {
         let path = PathBuf::from(override_bin);
         if path.is_file() {
-            return Some(path);
+            return Ok(path);
         }
     }
 
@@ -158,14 +164,30 @@ fn resolve_engine_path() -> Option<PathBuf> {
         if let Some(dir) = exe.parent() {
             let sibling = dir.join("ascii-engine.exe");
             if sibling.is_file() {
-                return Some(sibling);
+                return Ok(sibling);
             }
         }
     }
 
-    find_repo_candidate("build-noopencv/ascii-engine.exe")
-        .or_else(|| find_repo_candidate("build/ascii-engine.exe"))
-        .filter(|p| p.is_file())
+    #[cfg(feature = "embedded-engine")]
+    {
+        return embedded_engine::ensure_extracted();
+    }
+
+    #[cfg(not(feature = "embedded-engine"))]
+    {
+        find_repo_candidate("build-noopencv/ascii-engine.exe")
+            .or_else(|| find_repo_candidate("build/ascii-engine.exe"))
+            .filter(|p| p.is_file())
+            .ok_or_else(|| {
+                "Could not locate ascii-engine.exe. Build it in build-noopencv/ or set ASCII_ENGINE_BIN."
+                    .to_string()
+            })
+    }
+}
+
+fn resolve_engine_path() -> Option<PathBuf> {
+    resolve_engine_path_result().ok()
 }
 
 fn engine_mtime(path: &Path) -> Option<SystemTime> {
@@ -206,6 +228,8 @@ fn probe_capabilities(engine_path: &Path, cache: &AppState) -> EngineCapabilitie
         );
         let lower = text.to_lowercase();
         caps.supports_invert = lower.contains("--invert");
+        caps.supports_discord = lower.contains("--discord");
+        caps.supports_text_out = lower.contains("--text-out");
         caps.supports_contours_flag = lower.lines().any(|line| {
             let trimmed = line.trim_start();
             trimmed.starts_with("--contours ") || trimmed == "--contours"
@@ -394,6 +418,10 @@ fn build_args(
         }
     }
 
+    if opts.discord && caps.supports_discord {
+        args.push("--discord".to_string());
+    }
+
     if opts.fast {
         args.push("--fast".to_string());
     }
@@ -552,10 +580,7 @@ async fn render_preview(
 }
 
 fn render_preview_sync(options: RenderOptions, state: &AppState) -> Result<PreviewResponse, String> {
-    let engine_path = resolve_engine_path().ok_or_else(|| {
-        "Could not locate ascii-engine.exe. Build it in build-noopencv/ or set ASCII_ENGINE_BIN."
-            .to_string()
-    })?;
+    let engine_path = resolve_engine_path_result()?;
 
     let input = PathBuf::from(&options.input_path);
     if !input.is_file() {
@@ -574,6 +599,10 @@ fn render_preview_sync(options: RenderOptions, state: &AppState) -> Result<Previ
         seq
     );
 
+    let is_video = is_animated_or_video(&input);
+    let txt_path = temp_dir.join(format!("{base_name}.txt"));
+    let use_single_pass_text = !is_video && caps.supports_text_out;
+
     let prefer_png = caps.supports_png.unwrap_or(true);
     let mut format = if prefer_png { "png" } else { "jpg" };
     let mut out_path = temp_dir.join(format!("{base_name}.{format}"));
@@ -581,6 +610,10 @@ fn render_preview_sync(options: RenderOptions, state: &AppState) -> Result<Previ
     let overall_start = Instant::now();
     let (mut args, mut warnings) = build_args(&options, &caps, &out_path);
     let mut cli_command = format_cli_command(&engine_path, &args);
+    if use_single_pass_text {
+        args.push("--text-out".to_string());
+        args.push(txt_path.to_string_lossy().to_string());
+    }
 
     let mut output = prepare_engine_command(&engine_path)
         .args(&args)
@@ -600,6 +633,10 @@ fn render_preview_sync(options: RenderOptions, state: &AppState) -> Result<Previ
             args = rebuilt.0;
             warnings = rebuilt.1;
             cli_command = format_cli_command(&engine_path, &args);
+            if use_single_pass_text {
+                args.push("--text-out".to_string());
+                args.push(txt_path.to_string_lossy().to_string());
+            }
 
             output = prepare_engine_command(&engine_path)
                 .args(&args)
@@ -614,6 +651,7 @@ fn render_preview_sync(options: RenderOptions, state: &AppState) -> Result<Previ
 
     if !output.status.success() {
         let _ = fs::remove_file(&out_path);
+        let _ = fs::remove_file(&txt_path);
         return Err(extract_error(&stdout, &stderr));
     }
 
@@ -629,26 +667,24 @@ fn render_preview_sync(options: RenderOptions, state: &AppState) -> Result<Previ
     };
     let rendered_data_url = format!("data:{mime};base64,{}", BASE64.encode(&bytes));
 
-    let is_video = is_animated_or_video(&input);
     let mut ascii_text = None;
     let mut text_cols = None;
     let mut text_rows = None;
 
     if !is_video {
-        let txt_path = temp_dir.join(format!("{base_name}.txt"));
-        let (txt_args, _) = build_args(&options, &caps, &txt_path);
-        if let Ok(txt_out) = prepare_engine_command(&engine_path)
-            .args(&txt_args)
-            .output()
-        {
-            if txt_out.status.success() && txt_path.is_file() {
-                if let Ok(raw) = fs::read_to_string(&txt_path) {
-                    let normalized = raw.replace("\r\n", "\n");
-                    let lines: Vec<&str> = normalized.lines().collect();
-                    text_rows = Some(lines.len());
-                    text_cols = lines.iter().map(|l| l.chars().count()).max();
-                    ascii_text = Some(normalized);
-                }
+        if !use_single_pass_text {
+            let (txt_args, _) = build_args(&options, &caps, &txt_path);
+            let _ = prepare_engine_command(&engine_path)
+                .args(&txt_args)
+                .output();
+        }
+        if txt_path.is_file() {
+            if let Ok(raw) = fs::read_to_string(&txt_path) {
+                let normalized = raw.replace("\r\n", "\n");
+                let lines: Vec<&str> = normalized.lines().collect();
+                text_rows = Some(lines.len());
+                text_cols = lines.iter().map(|l| l.chars().count()).max();
+                ascii_text = Some(normalized);
             }
         }
         let _ = fs::remove_file(&txt_path);
@@ -683,10 +719,7 @@ async fn export_media(
 }
 
 fn export_media_sync(request: ExportRequest, state: &AppState) -> Result<ExportResponse, String> {
-    let engine_path = resolve_engine_path().ok_or_else(|| {
-        "Could not locate ascii-engine.exe. Build it in build-noopencv/ or set ASCII_ENGINE_BIN."
-            .to_string()
-    })?;
+    let engine_path = resolve_engine_path_result()?;
 
     let input = PathBuf::from(&request.options.input_path);
     if !input.is_file() {
@@ -843,6 +876,8 @@ mod tests {
         assert!(caps.supports_classic_profile, "expected --profile classic support");
         assert!(caps.supports_invert, "expected --invert support");
         assert!(caps.supports_contours_flag, "expected --contours support");
+        assert!(caps.supports_discord, "expected --discord support");
+        assert!(caps.supports_text_out, "expected --text-out support");
 
         let sample = find_repo_candidate("images/cute-curious-gray-and-white-kitten-in-a-long-shot-photo.jpg")
             .expect("expected kitten sample image");
@@ -851,6 +886,7 @@ mod tests {
             input_path: sample.to_string_lossy().to_string(),
             cols: 80,
             rows: 28,
+            discord: false,
             char_set: "traditional".to_string(),
             color_mode: "none".to_string(),
             profile: Some("classic".to_string()),
@@ -879,6 +915,7 @@ mod tests {
             input_path: sample.to_string_lossy().to_string(),
             cols: 80,
             rows: 28,
+            discord: false,
             char_set: "basic".to_string(),
             color_mode: "truecolor".to_string(),
             profile: Some("natural".to_string()),
@@ -896,5 +933,37 @@ mod tests {
             .expect("full color preview should succeed");
         assert_eq!(color_preview.rendered_format, "png");
         assert!(color_preview.warnings.is_empty());
+
+        let discord_opts = RenderOptions {
+            input_path: sample.to_string_lossy().to_string(),
+            cols: 120,
+            rows: 40,
+            discord: true,
+            char_set: "traditional".to_string(),
+            color_mode: "none".to_string(),
+            profile: Some("classic".to_string()),
+            invert: false,
+            contours: true,
+            contour_thresh: Some(0.055),
+            fast: false,
+            edge_thresh: None,
+            blur: None,
+            temporal: None,
+            scale_mode: "fill".to_string(),
+            fps: None,
+        };
+        let discord_preview = render_preview_sync(discord_opts, &state)
+            .expect("discord mode preview should succeed");
+        assert_eq!(discord_preview.rendered_format, "png");
+        assert!(discord_preview.warnings.is_empty());
+        assert!(discord_preview.cli_command.contains("--discord"));
+        let discord_text = discord_preview
+            .ascii_text
+            .expect("expected ascii text in discord mode");
+        let fenced_len = discord_text.trim_end_matches('\n').chars().count() + 8;
+        assert!(
+            fenced_len <= 2000,
+            "expected Discord code-block message <= 2000 chars, got {fenced_len}"
+        );
     }
 }

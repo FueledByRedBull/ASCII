@@ -98,7 +98,7 @@ void Pipeline::to_grayscale(const FrameBuffer& input, FloatImage& output) const 
     float* dst = output.data();
     
 #ifdef HAS_OPENMP
-    #pragma omp parallel for
+    #pragma omp parallel for schedule(static)
 #endif
     for (int64_t i = 0; i < total_pixels; ++i) {
         const size_t idx = static_cast<size_t>(i) * 4;
@@ -157,7 +157,6 @@ Pipeline::ResizePlan Pipeline::compute_resize_plan(int src_w, int src_h) const {
 
 void Pipeline::resize_for_cells(const FloatImage& input, FloatImage& output) const {
     ResizePlan plan = compute_resize_plan(input.width(), input.height());
-    
 
     if (output.width() != plan.target_w || output.height() != plan.target_h) {
         output = FloatImage(plan.target_w, plan.target_h, 0.0f);
@@ -165,66 +164,75 @@ void Pipeline::resize_for_cells(const FloatImage& input, FloatImage& output) con
         output.fill(0.0f);
     }
     
-    float x_ratio = static_cast<float>(input.width()) / plan.scale_w;
-    float y_ratio = static_cast<float>(input.height()) / plan.scale_h;
-    
+    const int src_w = input.width();
+    const int src_h = input.height();
+    const float* src = input.data();
+    float* dst = output.data();
+    const float x_ratio = static_cast<float>(src_w) / plan.scale_w;
+    const float y_ratio = static_cast<float>(src_h) / plan.scale_h;
+    const bool downsample = x_ratio > 1.0f || y_ratio > 1.0f;
+    const int y_start = std::max(0, -plan.offset_y);
+    const int y_end = std::min(plan.scale_h, plan.target_h - plan.offset_y);
+    const int x_start = std::max(0, -plan.offset_x);
+    const int x_end = std::min(plan.scale_w, plan.target_w - plan.offset_x);
+
 #ifdef HAS_OPENMP
     #pragma omp parallel for schedule(static)
 #endif
-    for (int y = std::max(0, -plan.offset_y); y < std::min(plan.scale_h, plan.target_h - plan.offset_y); ++y) {
-        int dst_y = y + plan.offset_y;
-        if (dst_y < 0 || dst_y >= plan.target_h) continue;
-        float src_y = (y + 0.5f) * y_ratio - 0.5f;
-        int y0 = static_cast<int>(std::floor(src_y));
-        int y1 = std::min(y0 + 1, input.height() - 1);
-        float fy = src_y - y0;
-        y0 = std::clamp(y0, 0, input.height() - 1);
-        y1 = std::clamp(y1, 0, input.height() - 1);
-        
-        for (int x = std::max(0, -plan.offset_x); x < std::min(plan.scale_w, plan.target_w - plan.offset_x); ++x) {
-            int dst_x = x + plan.offset_x;
-            if (dst_x < 0 || dst_x >= plan.target_w) continue;
-            if (x_ratio > 1.0f || y_ratio > 1.0f) {
+    for (int y = y_start; y < y_end; ++y) {
+        const int dst_y = y + plan.offset_y;
+        float* dst_row = dst + static_cast<size_t>(dst_y) * plan.target_w;
+
+        if (downsample) {
+            const float sy0 = y * y_ratio;
+            const float sy1 = (y + 1) * y_ratio;
+            const int sy_begin = std::max(0, static_cast<int>(std::floor(sy0)));
+            const int sy_end = std::min(src_h, static_cast<int>(std::ceil(sy1)));
+            for (int x = x_start; x < x_end; ++x) {
                 const float sx0 = x * x_ratio;
                 const float sx1 = (x + 1) * x_ratio;
-                const float sy0 = y * y_ratio;
-                const float sy1 = (y + 1) * y_ratio;
+                const int sx_begin = std::max(0, static_cast<int>(std::floor(sx0)));
+                const int sx_end = std::min(src_w, static_cast<int>(std::ceil(sx1)));
                 double sum = 0.0;
                 double weight_sum = 0.0;
-                for (int sy = static_cast<int>(std::floor(sy0)); sy < static_cast<int>(std::ceil(sy1)); ++sy) {
-                    if (sy < 0 || sy >= input.height()) continue;
+                for (int sy = sy_begin; sy < sy_end; ++sy) {
                     const float wy = std::max(0.0f, std::min(sy1, sy + 1.0f) - std::max(sy0, static_cast<float>(sy)));
-                    for (int sx = static_cast<int>(std::floor(sx0)); sx < static_cast<int>(std::ceil(sx1)); ++sx) {
-                        if (sx < 0 || sx >= input.width()) continue;
+                    const float* srow = src + static_cast<size_t>(sy) * src_w;
+                    for (int sx = sx_begin; sx < sx_end; ++sx) {
                         const float wx = std::max(0.0f, std::min(sx1, sx + 1.0f) - std::max(sx0, static_cast<float>(sx)));
                         const float weight = wx * wy;
-                        sum += input.get(sx, sy) * weight;
+                        sum += srow[sx] * weight;
                         weight_sum += weight;
                     }
                 }
-                output.set(dst_x, dst_y, weight_sum > 0.0 ? static_cast<float>(sum / weight_sum) : 0.0f);
-                continue;
+                dst_row[x + plan.offset_x] = weight_sum > 0.0 ? static_cast<float>(sum / weight_sum) : 0.0f;
             }
-            float src_x = (x + 0.5f) * x_ratio - 0.5f;
+            continue;
+        }
+
+        const float src_y = (y + 0.5f) * y_ratio - 0.5f;
+        int y0 = static_cast<int>(std::floor(src_y));
+        int y1 = std::min(y0 + 1, src_h - 1);
+        const float fy = src_y - y0;
+        y0 = std::clamp(y0, 0, src_h - 1);
+        y1 = std::clamp(y1, 0, src_h - 1);
+        const float* srow0 = src + static_cast<size_t>(y0) * src_w;
+        const float* srow1 = src + static_cast<size_t>(y1) * src_w;
+        const float wy0 = 1.0f - fy;
+
+        for (int x = x_start; x < x_end; ++x) {
+            const float src_x = (x + 0.5f) * x_ratio - 0.5f;
             int x0 = static_cast<int>(std::floor(src_x));
-            int x1 = std::min(x0 + 1, input.width() - 1);
-            float fx = src_x - x0;
-            x0 = std::clamp(x0, 0, input.width() - 1);
-            x1 = std::clamp(x1, 0, input.width() - 1);
-            
-            float v00 = input.get_clamped(x0, y0);
-            float v10 = input.get_clamped(x1, y0);
-            float v01 = input.get_clamped(x0, y1);
-            float v11 = input.get_clamped(x1, y1);
-            
-            float v0 = v00 * (1 - fx) + v10 * fx;
-            float v1 = v01 * (1 - fx) + v11 * fx;
-            float v = v0 * (1 - fy) + v1 * fy;
-            
-            output.set(dst_x, dst_y, v);
+            int x1 = std::min(x0 + 1, src_w - 1);
+            const float fx = src_x - x0;
+            x0 = std::clamp(x0, 0, src_w - 1);
+            x1 = std::clamp(x1, 0, src_w - 1);
+
+            const float v0 = srow0[x0] * (1.0f - fx) + srow0[x1] * fx;
+            const float v1 = srow1[x0] * (1.0f - fx) + srow1[x1] * fx;
+            dst_row[x + plan.offset_x] = v0 * wy0 + v1 * fy;
         }
     }
-
 }
 
 void Pipeline::resize_color_for_cells(const FrameBuffer& input, int target_w, int target_h, FrameBuffer& output) const {
@@ -233,7 +241,6 @@ void Pipeline::resize_color_for_cells(const FrameBuffer& input, int target_w, in
         output = input;
         return;
     }
-    
 
     if (output.width() != target_w || output.height() != target_h) {
         output = FrameBuffer(target_w, target_h, Color(0, 0, 0, 255));
@@ -247,10 +254,55 @@ void Pipeline::resize_color_for_cells(const FrameBuffer& input, int target_w, in
     uint8_t* dst = output.data();
     const float x_ratio = static_cast<float>(src_w) / plan.scale_w;
     const float y_ratio = static_cast<float>(src_h) / plan.scale_h;
+    const bool downsample = x_ratio > 1.0f || y_ratio > 1.0f;
+    const int y_start = std::max(0, -plan.offset_y);
+    const int y_end = std::min(plan.scale_h, plan.target_h - plan.offset_y);
+    const int x_start = std::max(0, -plan.offset_x);
+    const int x_end = std::min(plan.scale_w, plan.target_w - plan.offset_x);
 
-    for (int y = std::max(0, -plan.offset_y); y < std::min(plan.scale_h, plan.target_h - plan.offset_y); ++y) {
-        int dst_y = y + plan.offset_y;
-        if (dst_y < 0 || dst_y >= plan.target_h) continue;
+#ifdef HAS_OPENMP
+    #pragma omp parallel for schedule(static)
+#endif
+    for (int y = y_start; y < y_end; ++y) {
+        const int dst_y = y + plan.offset_y;
+        const size_t dst_row = static_cast<size_t>(dst_y) * target_w * 4;
+
+        if (downsample) {
+            const float sy0 = y * y_ratio;
+            const float sy1 = (y + 1) * y_ratio;
+            const int sy_begin = std::max(0, static_cast<int>(std::floor(sy0)));
+            const int sy_end = std::min(src_h, static_cast<int>(std::ceil(sy1)));
+            for (int x = x_start; x < x_end; ++x) {
+                const float sx0 = x * x_ratio;
+                const float sx1 = (x + 1) * x_ratio;
+                const int sx_begin = std::max(0, static_cast<int>(std::floor(sx0)));
+                const int sx_end = std::min(src_w, static_cast<int>(std::ceil(sx1)));
+                double sums[4] = {};
+                double weight_sum = 0.0;
+                for (int sy = sy_begin; sy < sy_end; ++sy) {
+                    const float wy = std::max(0.0f, std::min(sy1, sy + 1.0f) - std::max(sy0, static_cast<float>(sy)));
+                    const size_t row_off = static_cast<size_t>(sy) * src_w * 4;
+                    for (int sx = sx_begin; sx < sx_end; ++sx) {
+                        const float wx = std::max(0.0f, std::min(sx1, sx + 1.0f) - std::max(sx0, static_cast<float>(sx)));
+                        const float weight = wx * wy;
+                        const size_t source_index = row_off + static_cast<size_t>(sx) * 4;
+                        sums[0] += linear_lut_[src[source_index]] * weight;
+                        sums[1] += linear_lut_[src[source_index + 1]] * weight;
+                        sums[2] += linear_lut_[src[source_index + 2]] * weight;
+                        sums[3] += src[source_index + 3] * weight;
+                        weight_sum += weight;
+                    }
+                }
+                const size_t output_index = dst_row + static_cast<size_t>(x + plan.offset_x) * 4;
+                const double inv_w = weight_sum > 0.0 ? (1.0 / weight_sum) : 0.0;
+                dst[output_index + 0] = ColorSpace::linear_to_srgb(static_cast<float>(sums[0] * inv_w));
+                dst[output_index + 1] = ColorSpace::linear_to_srgb(static_cast<float>(sums[1] * inv_w));
+                dst[output_index + 2] = ColorSpace::linear_to_srgb(static_cast<float>(sums[2] * inv_w));
+                dst[output_index + 3] = static_cast<uint8_t>(std::round(std::clamp(static_cast<float>(sums[3] * inv_w), 0.0f, 255.0f)));
+            }
+            continue;
+        }
+
         const float src_y = (y + 0.5f) * y_ratio - 0.5f;
         int y0 = static_cast<int>(std::floor(src_y));
         int y1 = std::min(y0 + 1, src_h - 1);
@@ -261,39 +313,8 @@ void Pipeline::resize_color_for_cells(const FrameBuffer& input, int target_w, in
 
         const size_t row0 = static_cast<size_t>(y0) * src_w * 4;
         const size_t row1 = static_cast<size_t>(y1) * src_w * 4;
-        const size_t dst_row = static_cast<size_t>(dst_y) * target_w * 4;
 
-        for (int x = std::max(0, -plan.offset_x); x < std::min(plan.scale_w, plan.target_w - plan.offset_x); ++x) {
-            int dst_x = x + plan.offset_x;
-            if (dst_x < 0 || dst_x >= plan.target_w) continue;
-            if (x_ratio > 1.0f || y_ratio > 1.0f) {
-                const float sx0 = x * x_ratio;
-                const float sx1 = (x + 1) * x_ratio;
-                const float sy0 = y * y_ratio;
-                const float sy1 = (y + 1) * y_ratio;
-                double sums[4] = {};
-                double weight_sum = 0.0;
-                for (int sy = static_cast<int>(std::floor(sy0)); sy < static_cast<int>(std::ceil(sy1)); ++sy) {
-                    if (sy < 0 || sy >= src_h) continue;
-                    const float wy = std::max(0.0f, std::min(sy1, sy + 1.0f) - std::max(sy0, static_cast<float>(sy)));
-                    for (int sx = static_cast<int>(std::floor(sx0)); sx < static_cast<int>(std::ceil(sx1)); ++sx) {
-                        if (sx < 0 || sx >= src_w) continue;
-                        const float wx = std::max(0.0f, std::min(sx1, sx + 1.0f) - std::max(sx0, static_cast<float>(sx)));
-                        const float weight = wx * wy;
-                        const size_t source_index = (static_cast<size_t>(sy) * src_w + sx) * 4;
-                        for (int c = 0; c < 3; ++c) sums[c] += linear_lut_[src[source_index + c]] * weight;
-                        sums[3] += src[source_index + 3] * weight;
-                        weight_sum += weight;
-                    }
-                }
-                const size_t output_index = dst_row + static_cast<size_t>(dst_x) * 4;
-                for (int c = 0; c < 4; ++c) {
-                    const float value = weight_sum > 0.0 ? static_cast<float>(sums[c] / weight_sum) : 0.0f;
-                    dst[output_index + c] = c < 3 ? ColorSpace::linear_to_srgb(value)
-                        : static_cast<uint8_t>(std::round(std::clamp(value, 0.0f, 255.0f)));
-                }
-                continue;
-            }
+        for (int x = x_start; x < x_end; ++x) {
             const float src_x = (x + 0.5f) * x_ratio - 0.5f;
             int x0 = static_cast<int>(std::floor(src_x));
             int x1 = std::min(x0 + 1, src_w - 1);
@@ -306,7 +327,7 @@ void Pipeline::resize_color_for_cells(const FrameBuffer& input, int target_w, in
             const size_t i10 = row0 + static_cast<size_t>(x1) * 4;
             const size_t i01 = row1 + static_cast<size_t>(x0) * 4;
             const size_t i11 = row1 + static_cast<size_t>(x1) * 4;
-            const size_t odx = dst_row + static_cast<size_t>(dst_x) * 4;
+            const size_t odx = dst_row + static_cast<size_t>(x + plan.offset_x) * 4;
 
             for (int c = 0; c < 4; ++c) {
                 const float p00 = c < 3 ? linear_lut_[src[i00 + c]] : src[i00 + c];
@@ -321,7 +342,6 @@ void Pipeline::resize_color_for_cells(const FrameBuffer& input, int target_w, in
             }
         }
     }
-
 }
 
 void Pipeline::compute_cell_mean_colors(const FrameBuffer& input,
@@ -363,15 +383,15 @@ void Pipeline::compute_cell_mean_colors(const FrameBuffer& input,
         const float sy1 = (image_y1 - plan.offset_y) * y_ratio;
         double sums[3] = {};
         double weight_sum = 0.0;
-        for (int sy = static_cast<int>(std::floor(sy0));
-             sy < static_cast<int>(std::ceil(sy1)); ++sy) {
-            if (sy < 0 || sy >= src_h) continue;
+        const int sy_begin = std::max(0, static_cast<int>(std::floor(sy0)));
+        const int sy_end = std::min(src_h, static_cast<int>(std::ceil(sy1)));
+        const int sx_begin = std::max(0, static_cast<int>(std::floor(sx0)));
+        const int sx_end = std::min(src_w, static_cast<int>(std::ceil(sx1)));
+        for (int sy = sy_begin; sy < sy_end; ++sy) {
             const float wy = std::max(
                 0.0f, std::min(sy1, sy + 1.0f) - std::max(sy0, static_cast<float>(sy)));
             const size_t row = static_cast<size_t>(sy) * src_w * 4;
-            for (int sx = static_cast<int>(std::floor(sx0));
-                 sx < static_cast<int>(std::ceil(sx1)); ++sx) {
-                if (sx < 0 || sx >= src_w) continue;
+            for (int sx = sx_begin; sx < sx_end; ++sx) {
                 const float wx = std::max(
                     0.0f, std::min(sx1, sx + 1.0f) - std::max(sx0, static_cast<float>(sx)));
                 const float weight = wx * wy;
@@ -402,9 +422,11 @@ Pipeline::Result Pipeline::process(const FrameBuffer& input, const ProcessOption
     resize_for_cells(gray_buffer_, result.luminance);
 
     // Drive edge-mask generation through the detector's configured path
-    // (multi-scale + adaptive thresholds), then compute gx/gy for cell stats.
-    result.edges = edge_detector_.detect(result.luminance, &result.gradients);
-    
+    // unless caller explicitly skips edge detection (e.g. brightness-ramp profile).
+    if (options.need_edges) {
+        result.edges = edge_detector_.detect(result.luminance, &result.gradients);
+    }
+
     result.grid_cols = cell_aggregator_.grid_cols(result.luminance.width());
     result.grid_rows = cell_aggregator_.grid_rows(result.luminance.height());
 
@@ -422,7 +444,7 @@ Pipeline::Result Pipeline::process(const FrameBuffer& input, const ProcessOption
     }
 
     result.cell_stats = cell_aggregator_.compute(
-        result.luminance, result.edges, nullptr, &result.gradients);
+        result.luminance, result.edges, nullptr, options.need_edges ? &result.gradients : nullptr);
 
     if (options.need_color_stats) {
         std::vector<std::array<float, 3>> means;
@@ -448,7 +470,7 @@ Pipeline::Result Pipeline::process(const FrameBuffer& input, const ProcessOption
         result.grid_cols,
         result.grid_rows,
         result.cell_stats);
-    
+
     return result;
 }
 

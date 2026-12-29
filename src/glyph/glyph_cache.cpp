@@ -94,38 +94,97 @@ ascii::GlyphBitmap procedural_block(uint32_t codepoint, int width, int height) {
     return bitmap;
 }
 
+struct GlyphDCTBasis {
+    static constexpr int W = 8;
+    static constexpr int H = 16;
+    float cos_w[4][W] = {};
+    float cos_h[4][H] = {};
+    float alpha_w[4] = {};
+    float alpha_h[4] = {};
+};
+
+const GlyphDCTBasis& glyph_dct_basis() {
+    static const GlyphDCTBasis basis = [] {
+        constexpr float kPi = 3.14159265358979323846f;
+        GlyphDCTBasis b{};
+        for (int u = 0; u < 4; ++u) {
+            b.alpha_w[u] = (u == 0) ? std::sqrt(1.0f / GlyphDCTBasis::W) : std::sqrt(2.0f / GlyphDCTBasis::W);
+            for (int x = 0; x < GlyphDCTBasis::W; ++x) {
+                b.cos_w[u][x] = std::cos((kPi * (2.0f * x + 1.0f) * u) / (2.0f * GlyphDCTBasis::W));
+            }
+        }
+        for (int v = 0; v < 4; ++v) {
+            b.alpha_h[v] = (v == 0) ? std::sqrt(1.0f / GlyphDCTBasis::H) : std::sqrt(2.0f / GlyphDCTBasis::H);
+            for (int y = 0; y < GlyphDCTBasis::H; ++y) {
+                b.cos_h[v][y] = std::cos((kPi * (2.0f * y + 1.0f) * v) / (2.0f * GlyphDCTBasis::H));
+            }
+        }
+        return b;
+    }();
+    return basis;
+}
+
+struct GlyphGaborBank {
+    static constexpr int Radius = 2;
+    static constexpr int Size = 2 * Radius + 1;
+    float kernel[2][4][Size][Size] = {};
+};
+
+const GlyphGaborBank& glyph_gabor_bank() {
+    static const GlyphGaborBank bank = [] {
+        constexpr float kSigma = 1.3f;
+        constexpr float kGamma = 0.6f;
+        constexpr float kPi = 3.14159265358979323846f;
+        constexpr std::array<float, 4> kAngles = {0.0f, 0.25f * kPi, 0.5f * kPi, 0.75f * kPi};
+        constexpr std::array<float, 2> kLambdas = {3.2f, 6.4f};
+        GlyphGaborBank g{};
+        for (int fi = 0; fi < 2; ++fi) {
+            for (int oi = 0; oi < 4; ++oi) {
+                const float ct = std::cos(kAngles[oi]);
+                const float st = std::sin(kAngles[oi]);
+                for (int ky = -GlyphGaborBank::Radius; ky <= GlyphGaborBank::Radius; ++ky) {
+                    for (int kx = -GlyphGaborBank::Radius; kx <= GlyphGaborBank::Radius; ++kx) {
+                        const float xr = kx * ct + ky * st;
+                        const float yr = -kx * st + ky * ct;
+                        const float gauss = std::exp(-(xr * xr + (kGamma * kGamma) * yr * yr) / (2.0f * kSigma * kSigma));
+                        const float carrier = std::cos((2.0f * kPi * xr) / kLambdas[fi]);
+                        g.kernel[fi][oi][ky + GlyphGaborBank::Radius][kx + GlyphGaborBank::Radius] = gauss * carrier;
+                    }
+                }
+            }
+        }
+        return g;
+    }();
+    return bank;
+}
+
 std::vector<float> compute_frequency_signature(const ascii::GlyphBitmap& bmp) {
     std::vector<float> signature(kFreqBins, 0.0f);
     if (bmp.width <= 0 || bmp.height <= 0 || bmp.pixels.empty()) {
         return signature;
     }
 
-    constexpr int W = 8;
-    constexpr int H = 16;
-    constexpr float kPi = 3.14159265358979323846f;
+    constexpr int W = GlyphDCTBasis::W;
+    constexpr int H = GlyphDCTBasis::H;
+    const GlyphDCTBasis& basis = glyph_dct_basis();
     float sample[H][W] = {};
     for (int y = 0; y < H; ++y) {
+        const int sy = std::clamp((y * bmp.height) / H, 0, bmp.height - 1);
+        const uint8_t* row = bmp.pixels.data() + static_cast<size_t>(sy) * bmp.width;
         for (int x = 0; x < W; ++x) {
-            int sx = std::clamp((x * bmp.width) / W, 0, bmp.width - 1);
-            int sy = std::clamp((y * bmp.height) / H, 0, bmp.height - 1);
-            sample[y][x] = bmp.pixels[sy * bmp.width + sx] / 255.0f;
+            const int sx = std::clamp((x * bmp.width) / W, 0, bmp.width - 1);
+            sample[y][x] = row[sx] * (1.0f / 255.0f);
         }
     }
 
-    float dct[H][W] = {};
-    for (int v = 0; v < H; ++v) {
-        for (int u = 0; u < W; ++u) {
+    float row_dct[H][4] = {};
+    for (int y = 0; y < H; ++y) {
+        for (int u = 0; u < 4; ++u) {
             float sum = 0.0f;
-            for (int y = 0; y < H; ++y) {
-                for (int x = 0; x < W; ++x) {
-                    float cx = std::cos((kPi * (2.0f * x + 1.0f) * u) / (2.0f * W));
-                    float cy = std::cos((kPi * (2.0f * y + 1.0f) * v) / (2.0f * H));
-                    sum += sample[y][x] * cx * cy;
-                }
+            for (int x = 0; x < W; ++x) {
+                sum += sample[y][x] * basis.cos_w[u][x];
             }
-            float au = (u == 0) ? std::sqrt(1.0f / W) : std::sqrt(2.0f / W);
-            float av = (v == 0) ? std::sqrt(1.0f / H) : std::sqrt(2.0f / H);
-            dct[v][u] = au * av * sum;
+            row_dct[y][u] = sum;
         }
     }
 
@@ -135,9 +194,13 @@ std::vector<float> compute_frequency_signature(const ascii::GlyphBitmap& bmp) {
         {0, 2}, {3, 0}, {2, 1}, {0, 3}
     };
     for (int i = 0; i < kFreqBins; ++i) {
-        int u = kZigZag[i].first;
-        int v = kZigZag[i].second;
-        signature[i] = dct[v][u];
+        const int u = kZigZag[i].first;
+        const int v = kZigZag[i].second;
+        float sum = 0.0f;
+        for (int y = 0; y < H; ++y) {
+            sum += row_dct[y][u] * basis.cos_h[v][y];
+        }
+        signature[i] = basis.alpha_w[u] * basis.alpha_h[v] * sum;
     }
 
     float norm = 0.0f;
@@ -155,38 +218,21 @@ std::vector<float> compute_texture_signature(const ascii::GlyphBitmap& bmp) {
         return out;
     }
 
-    constexpr int kRadius = 2;
-    constexpr float kSigma = 1.3f;
-    constexpr float kGamma = 0.6f;
-    constexpr float kPi = 3.14159265358979323846f;
-    constexpr std::array<float, 4> kAngles = {
-        0.0f,
-        0.25f * kPi,
-        0.5f * kPi,
-        0.75f * kPi
-    };
-    constexpr std::array<float, 2> kLambdas = {3.2f, 6.4f};
+    constexpr int kRadius = GlyphGaborBank::Radius;
+    const GlyphGaborBank& bank = glyph_gabor_bank();
+    constexpr float kInv255 = 1.0f / 255.0f;
 
-    for (int fi = 0; fi < static_cast<int>(kLambdas.size()); ++fi) {
-        float lambda = kLambdas[fi];
-        for (int oi = 0; oi < static_cast<int>(kAngles.size()); ++oi) {
-            float theta = kAngles[oi];
-            float ct = std::cos(theta);
-            float st = std::sin(theta);
+    for (int fi = 0; fi < 2; ++fi) {
+        for (int oi = 0; oi < 4; ++oi) {
             float energy = 0.0f;
-
             for (int y = kRadius; y < bmp.height - kRadius; ++y) {
                 for (int x = kRadius; x < bmp.width - kRadius; ++x) {
                     float resp = 0.0f;
                     for (int ky = -kRadius; ky <= kRadius; ++ky) {
+                        const uint8_t* prow = bmp.pixels.data() + static_cast<size_t>(y + ky) * bmp.width + x;
+                        const float* krow = bank.kernel[fi][oi][ky + kRadius];
                         for (int kx = -kRadius; kx <= kRadius; ++kx) {
-                            float xr = kx * ct + ky * st;
-                            float yr = -kx * st + ky * ct;
-                            float gauss = std::exp(-(xr * xr + (kGamma * kGamma) * yr * yr) / (2.0f * kSigma * kSigma));
-                            float carrier = std::cos((2.0f * kPi * xr) / lambda);
-                            float kernel = gauss * carrier;
-                            float v = bmp.pixels[(y + ky) * bmp.width + (x + kx)] / 255.0f;
-                            resp += kernel * v;
+                            resp += krow[kx + kRadius] * (prow[kx] * kInv255);
                         }
                     }
                     energy += std::abs(resp);
@@ -223,6 +269,8 @@ bool GlyphCache::initialize(FontLoader* loader, const std::vector<uint32_t>& cod
     
     bitmaps_.clear();
     stats_.clear();
+    ascii_bitmaps_.fill(nullptr);
+    ascii_stats_.fill(nullptr);
     brightness_sorted_.clear();
     edge_glyphs_.clear();
     
@@ -235,6 +283,7 @@ bool GlyphCache::initialize(FontLoader* loader, const std::vector<uint32_t>& cod
     for (uint32_t cp : all_codepoints) {
         render_and_analyze(cp);
     }
+    rebuild_ascii_fast_tables();
     
     brightness_sorted_.reserve(codepoints.size());
     for (uint32_t cp : codepoints) {
@@ -262,12 +311,25 @@ bool GlyphCache::initialize(FontLoader* loader, const std::vector<uint32_t>& cod
     return !brightness_sorted_.empty();
 }
 
+void GlyphCache::rebuild_ascii_fast_tables() {
+    ascii_bitmaps_.fill(nullptr);
+    ascii_stats_.fill(nullptr);
+    for (const auto& [cp, bmp] : bitmaps_) {
+        if (cp < 128u) ascii_bitmaps_[cp] = &bmp;
+    }
+    for (const auto& [cp, st] : stats_) {
+        if (cp < 128u) ascii_stats_[cp] = &st;
+    }
+}
+
 const GlyphStats* GlyphCache::get_stats(uint32_t codepoint) const {
+    if (codepoint < 128u) return ascii_stats_[codepoint];
     auto it = stats_.find(codepoint);
     return it != stats_.end() ? &it->second : nullptr;
 }
 
 const GlyphBitmap* GlyphCache::get_bitmap(uint32_t codepoint) const {
+    if (codepoint < 128u) return ascii_bitmaps_[codepoint];
     auto it = bitmaps_.find(codepoint);
     return it != bitmaps_.end() ? &it->second : nullptr;
 }

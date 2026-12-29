@@ -36,4 +36,26 @@ int fft_butterfly_stage(std::complex<float>* data, int i, int half,
 // Returns the index after the last element processed by AVX2.
 int fft_scale_inverse(std::complex<float>* data, int n, float inv_n);
 
+// Computes dst[x] = sqrt(clamp(src[x], 0, 1)) in 8-wide AVX2 batches for [0, width).
+int perceptual_sqrt_row(const float* src, float* dst, int width);
+
+// Runs the 3x3 Scharr gradient loop in 8-wide AVX2 batches for [x_start, x_end).
+int scharr_row(const float* row0, const float* row1, const float* row2,
+               float* gx_row, float* gy_row, int x_start, int x_end);
+
+// Combines fine and coarse Scharr gradients into winning (mag, gx, gy) in 8-wide AVX2 batches.
+int combine_scharr_mag_grad_row(const float* fx, const float* fy,
+                                const float* cx, const float* cy,
+                                float* mag_row, float* gx_row, float* gy_row,
+                                int width, float coarse_scale);
+
+// Computes 3x3 local variance in 8-wide AVX2 batches for [x_start, x_end).
+// Caller guarantees x_start >= 1 and x_end <= width - 1.
+int local_variance_row(const float* r0, const float* r1, const float* r2,
+                       float* out, int x_start, int x_end);
+
+// Computes normalized Laplacian magnitude in 8-wide AVX2 batches for [x_start, x_end).
+int norm_lap_row(const float* prev_row, const float* cur_row, const float* next_row,
+                 float* out_row, float sigma_squared, int x_start, int x_end);
+
 }  // namespace ascii::avx2

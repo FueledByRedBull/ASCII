@@ -52,8 +52,12 @@ public:
     
     // Finite nonpositive sigma returns the input unchanged; invalid kernel sizes throw.
     static FloatImage gaussian_blur(const FloatImage& input, float sigma);
+    static void gaussian_blur_into(const FloatImage& input, float sigma,
+                                   FloatImage& output, std::vector<float>& scratch);
     static void sobel(const FloatImage& input, FloatImage& gx, FloatImage& gy);
     static FloatImage non_maximum_suppression(const FloatImage& magnitude, const FloatImage& orientation);
+    static void non_maximum_suppression_into(const FloatImage& magnitude, const FloatImage& orientation,
+                                             FloatImage& result);
     static std::vector<bool> hysteresis_threshold(const FloatImage& magnitude, int w, int h, float low, float high);
     
     static float compute_global_percentile_threshold(const FloatImage& magnitude, float percentile);

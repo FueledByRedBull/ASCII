@@ -74,6 +74,7 @@ public:
     struct ProcessOptions {
         bool need_color_buffer = true;
         bool need_color_stats = true;
+        bool need_edges = true;
         const std::vector<CellStats>* reuse_cell_stats = nullptr;
     };
     

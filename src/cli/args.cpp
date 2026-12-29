@@ -86,6 +86,9 @@ Args parse_args(int argc, char* argv[]) {
         if (strcmp(arg, "-o") == 0 || strcmp(arg, "--output") == 0) {
             if (!take_value(argc, argv, i, args, arg, value) || !set_path(value, args.output, args, arg)) break;
         }
+        else if (strcmp(arg, "--text-out") == 0) {
+            if (!take_value(argc, argv, i, args, arg, value) || !set_path(value, args.text_output, args, arg)) break;
+        }
         else if (strcmp(arg, "--config") == 0) {
             if (!take_value(argc, argv, i, args, arg, value) || !set_path(value, args.config_path, args, arg)) break;
         }
@@ -230,6 +233,10 @@ Args parse_args(int argc, char* argv[]) {
             args.invert = true;
             args.invert_set = true;
         }
+        else if (strcmp(arg, "--discord") == 0) {
+            args.discord = true;
+            args.discord_set = true;
+        }
         else if (arg[0] != '-') {
             if (!args.input.empty()) {
                 args.valid = false;
@@ -259,6 +266,7 @@ void print_help(const char* prog) {
     printf("  Path to video/image; \"webcam\" requires an optional OpenCV build\n\n");
     printf("OPTIONS:\n");
     printf("  -o, --output <FILE>     Output file (.txt frames, video, or still image)\n");
+    printf("      --text-out <FILE>   Also write plain ASCII .txt alongside -o image/video\n");
     printf("      --config <FILE>     Config file path (default: platform-specific)\n");
     printf("      --replay <FILE>     Write deterministic replay to .areplay file\n");
     printf("      --inspect-replay <FILE>  Print .areplay metadata\n");
@@ -270,6 +278,7 @@ void print_help(const char* prog) {
     printf("      --profile <NAME>    Content preset: natural, anime, ui, classic\n");
     printf("      --color <MODE>      Color mode: none, 16, 256, truecolor, blockart\n");
     printf("      --invert            Invert brightness ramp (dark ink on light background)\n");
+    printf("      --discord           Fit grid strictly under Discord's 2,000-character message limit\n");
     printf("      --edge-thresh <N>   Edge detection threshold (0.0-1.0)\n");
     printf("      --contour-thresh <N> Minimum contour occupancy per cell (0.0-1.0)\n");
     printf("      --blur <N>          Blur sigma (default: 1.0, range: 0.1-10.0)\n");

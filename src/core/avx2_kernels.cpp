@@ -34,12 +34,16 @@ inline __m256 complex_mul4_interleaved_avx(__m256 a, __m256 b) {
     return out;
 }
 
+struct alignas(32) AvxReg {
+    __m256 v;
+};
+
 constexpr int kStackKernelLimit = 65;
 
-const __m256* broadcast_kernel(const float* kernel, int ksize,
-                               std::array<__m256, kStackKernelLimit>& stack_buf,
-                               std::vector<__m256>& heap_buf) {
-    __m256* dst = nullptr;
+const AvxReg* broadcast_kernel(const float* kernel, int ksize,
+                               std::array<AvxReg, kStackKernelLimit>& stack_buf,
+                               std::vector<AvxReg>& heap_buf) {
+    AvxReg* dst = nullptr;
     if (ksize <= kStackKernelLimit) {
         dst = stack_buf.data();
     } else {
@@ -47,7 +51,7 @@ const __m256* broadcast_kernel(const float* kernel, int ksize,
         dst = heap_buf.data();
     }
     for (int i = 0; i < ksize; ++i) {
-        dst[i] = _mm256_set1_ps(kernel[i]);
+        dst[i].v = _mm256_set1_ps(kernel[i]);
     }
     return dst;
 }
@@ -74,15 +78,15 @@ int gaussian_blur_horizontal_interior(const float* in_row, float* out_row,
     }
 
     const int ksize = 2 * radius + 1;
-    std::array<__m256, kStackKernelLimit> stack_buf;
-    std::vector<__m256> heap_buf;
-    const __m256* kernel_avx = broadcast_kernel(kernel, ksize, stack_buf, heap_buf);
+    std::array<AvxReg, kStackKernelLimit> stack_buf;
+    std::vector<AvxReg> heap_buf;
+    const AvxReg* kernel_avx = broadcast_kernel(kernel, ksize, stack_buf, heap_buf);
 
     for (; x + 7 < interior_end; x += 8) {
         __m256 acc = _mm256_setzero_ps();
         for (int k = -radius; k <= radius; ++k) {
             __m256 s = _mm256_loadu_ps(in_row + x + k);
-            acc = _mm256_add_ps(acc, _mm256_mul_ps(s, kernel_avx[k + radius]));
+            acc = _mm256_add_ps(acc, _mm256_mul_ps(s, kernel_avx[k + radius].v));
         }
         _mm256_storeu_ps(out_row + x, acc);
     }
@@ -96,15 +100,15 @@ int gaussian_blur_vertical_row(const float* const* row_ptrs, float* out_row,
         return x;
     }
 
-    std::array<__m256, kStackKernelLimit> stack_buf;
-    std::vector<__m256> heap_buf;
-    const __m256* kernel_avx = broadcast_kernel(kernel, ksize, stack_buf, heap_buf);
+    std::array<AvxReg, kStackKernelLimit> stack_buf;
+    std::vector<AvxReg> heap_buf;
+    const AvxReg* kernel_avx = broadcast_kernel(kernel, ksize, stack_buf, heap_buf);
 
     for (; x + 7 < width; x += 8) {
         __m256 acc = _mm256_setzero_ps();
         for (int ki = 0; ki < ksize; ++ki) {
             __m256 s = _mm256_loadu_ps(row_ptrs[ki] + x);
-            acc = _mm256_add_ps(acc, _mm256_mul_ps(s, kernel_avx[ki]));
+            acc = _mm256_add_ps(acc, _mm256_mul_ps(s, kernel_avx[ki].v));
         }
         _mm256_storeu_ps(out_row + x, acc);
     }
@@ -173,6 +177,128 @@ int fft_scale_inverse(std::complex<float>* data, int n, float inv_n) {
     return i;
 }
 
+int perceptual_sqrt_row(const float* src, float* dst, int width) {
+    int x = 0;
+    const __m256 v_zero = _mm256_setzero_ps();
+    const __m256 v_one = _mm256_set1_ps(1.0f);
+    for (; x + 7 < width; x += 8) {
+        __m256 v = _mm256_loadu_ps(src + x);
+        v = _mm256_min_ps(_mm256_max_ps(v, v_zero), v_one);
+        _mm256_storeu_ps(dst + x, _mm256_sqrt_ps(v));
+    }
+    return x;
+}
+
+int scharr_row(const float* row0, const float* row1, const float* row2,
+               float* gx_row, float* gy_row, int x_start, int x_end) {
+    int x = x_start;
+    if (x + 7 >= x_end) {
+        return x;
+    }
+
+    const __m256 v_three = _mm256_set1_ps(3.0f);
+    const __m256 v_ten = _mm256_set1_ps(10.0f);
+    const __m256 v_inv32 = _mm256_set1_ps(1.0f / 32.0f);
+    for (; x + 7 < x_end; x += 8) {
+        const __m256 tl = _mm256_loadu_ps(row0 + x - 1);
+        const __m256 tc = _mm256_loadu_ps(row0 + x);
+        const __m256 tr = _mm256_loadu_ps(row0 + x + 1);
+        const __m256 ml = _mm256_loadu_ps(row1 + x - 1);
+        const __m256 mr = _mm256_loadu_ps(row1 + x + 1);
+        const __m256 bl = _mm256_loadu_ps(row2 + x - 1);
+        const __m256 bc = _mm256_loadu_ps(row2 + x);
+        const __m256 br = _mm256_loadu_ps(row2 + x + 1);
+
+        const __m256 dx = _mm256_add_ps(
+            _mm256_add_ps(
+                _mm256_mul_ps(v_three, _mm256_sub_ps(tr, tl)),
+                _mm256_mul_ps(v_ten, _mm256_sub_ps(mr, ml))),
+            _mm256_mul_ps(v_three, _mm256_sub_ps(br, bl)));
+
+        const __m256 dy = _mm256_add_ps(
+            _mm256_add_ps(
+                _mm256_mul_ps(v_three, _mm256_sub_ps(bl, tl)),
+                _mm256_mul_ps(v_ten, _mm256_sub_ps(bc, tc))),
+            _mm256_mul_ps(v_three, _mm256_sub_ps(br, tr)));
+
+        _mm256_storeu_ps(gx_row + x, _mm256_mul_ps(dx, v_inv32));
+        _mm256_storeu_ps(gy_row + x, _mm256_mul_ps(dy, v_inv32));
+    }
+    return x;
+}
+
+int combine_scharr_mag_grad_row(const float* fx, const float* fy,
+                                const float* cx, const float* cy,
+                                float* mag_row, float* gx_row, float* gy_row,
+                                int width, float coarse_scale) {
+    int x = 0;
+    const __m256 v_scale = _mm256_set1_ps(coarse_scale);
+    for (; x + 7 < width; x += 8) {
+        const __m256 vfx = _mm256_loadu_ps(fx + x);
+        const __m256 vfy = _mm256_loadu_ps(fy + x);
+        const __m256 vcx = _mm256_loadu_ps(cx + x);
+        const __m256 vcy = _mm256_loadu_ps(cy + x);
+
+        const __m256 mf = _mm256_sqrt_ps(_mm256_add_ps(_mm256_mul_ps(vfx, vfx), _mm256_mul_ps(vfy, vfy)));
+        const __m256 mc = _mm256_mul_ps(
+            _mm256_sqrt_ps(_mm256_add_ps(_mm256_mul_ps(vcx, vcx), _mm256_mul_ps(vcy, vcy))),
+            v_scale);
+
+        const __m256 use_c = _mm256_cmp_ps(mc, mf, _CMP_GE_OQ);
+        _mm256_storeu_ps(mag_row + x, _mm256_blendv_ps(mf, mc, use_c));
+        _mm256_storeu_ps(gx_row + x, _mm256_blendv_ps(vfx, vcx, use_c));
+        _mm256_storeu_ps(gy_row + x, _mm256_blendv_ps(vfy, vcy, use_c));
+    }
+    return x;
+}
+
+int local_variance_row(const float* r0, const float* r1, const float* r2,
+                       float* out, int x_start, int x_end) {
+    int x = x_start;
+    if (x + 7 >= x_end) {
+        return x;
+    }
+
+    const __m256 nine = _mm256_set1_ps(9.0f);
+    const __m256 zero = _mm256_setzero_ps();
+    const float* rows[3] = {r0, r1, r2};
+    for (; x + 7 < x_end; x += 8) {
+        __m256 sum = zero;
+        __m256 sum_sq = zero;
+        for (const float* row : rows) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                const __m256 v = _mm256_loadu_ps(row + x + dx);
+                sum = _mm256_add_ps(sum, v);
+                sum_sq = _mm256_add_ps(sum_sq, _mm256_mul_ps(v, v));
+            }
+        }
+        const __m256 mean = _mm256_div_ps(sum, nine);
+        const __m256 variance = _mm256_sub_ps(_mm256_div_ps(sum_sq, nine), _mm256_mul_ps(mean, mean));
+        _mm256_storeu_ps(out + x, _mm256_max_ps(variance, zero));
+    }
+    return x;
+}
+
+int norm_lap_row(const float* prev_row, const float* cur_row, const float* next_row,
+                 float* out_row, float sigma_squared, int x_start, int x_end) {
+    int x = x_start;
+    if (x + 7 >= x_end) {
+        return x;
+    }
+
+    const __m256 four = _mm256_set1_ps(4.0f);
+    const __m256 scale = _mm256_set1_ps(sigma_squared);
+    const __m256 sign = _mm256_set1_ps(-0.0f);
+    for (; x + 7 < x_end; x += 8) {
+        __m256 sum = _mm256_add_ps(_mm256_loadu_ps(cur_row + x - 1), _mm256_loadu_ps(cur_row + x + 1));
+        sum = _mm256_add_ps(sum, _mm256_loadu_ps(prev_row + x));
+        sum = _mm256_add_ps(sum, _mm256_loadu_ps(next_row + x));
+        const __m256 lap = _mm256_sub_ps(sum, _mm256_mul_ps(four, _mm256_loadu_ps(cur_row + x)));
+        _mm256_storeu_ps(out_row + x, _mm256_mul_ps(scale, _mm256_andnot_ps(sign, lap)));
+    }
+    return x;
+}
+
 }  // namespace ascii::avx2
 
 #else
@@ -199,6 +325,25 @@ int fft_butterfly_stage(std::complex<float>*, int, int, const std::complex<float
 }
 
 int fft_scale_inverse(std::complex<float>*, int, float) { return 0; }
+
+int perceptual_sqrt_row(const float*, float*, int) { return 0; }
+
+int scharr_row(const float*, const float*, const float*, float*, float*, int x_start, int) {
+    return x_start;
+}
+
+int combine_scharr_mag_grad_row(const float*, const float*, const float*, const float*,
+                                float*, float*, float*, int, float) {
+    return 0;
+}
+
+int local_variance_row(const float*, const float*, const float*, float*, int x_start, int) {
+    return x_start;
+}
+
+int norm_lap_row(const float*, const float*, const float*, float*, float, int x_start, int) {
+    return x_start;
+}
 
 }  // namespace ascii::avx2
 

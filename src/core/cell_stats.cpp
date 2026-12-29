@@ -408,14 +408,25 @@ std::vector<CellStats> CellStatsAggregator::compute(const FloatImage& luminance,
     
     std::vector<CellStats> result(static_cast<size_t>(cols) * rows);
     
+    const int img_w = luminance.width();
+    const float* lum_data = luminance.data();
+    const bool has_edges = !edges.magnitude.empty();
+    const float* mag_data = has_edges ? edges.magnitude.data() : nullptr;
+    const bool has_edge_mask = has_edges && edges.edge_mask.size() == luminance.size_in_elements();
+    const bool has_grad = grad != nullptr && !grad->gx.empty() && !grad->gy.empty();
+    const float* gx_data = has_grad ? grad->gx.data() : nullptr;
+    const float* gy_data = has_grad ? grad->gy.data() : nullptr;
+    const int ori_bins = config_.orientation_bins;
+    const float inv_two_pi_bins = static_cast<float>(ori_bins) / (2.0f * kPi);
+
 #ifdef HAS_OPENMP
-    #pragma omp parallel for schedule(dynamic)
+    #pragma omp parallel for schedule(static)
 #endif
     for (int row = 0; row < rows; ++row) {
         for (int col = 0; col < cols; ++col) {
             int x0 = col * config_.cell_width;
             int y0 = row * config_.cell_height;
-            int x1 = x0 + std::min(config_.cell_width, luminance.width() - x0);
+            int x1 = x0 + std::min(config_.cell_width, img_w - x0);
             int y1 = y0 + std::min(config_.cell_height, luminance.height() - y0);
             
             CellStats& stats = result[static_cast<size_t>(row) * cols + col];
@@ -427,15 +438,18 @@ std::vector<CellStats> CellStatsAggregator::compute(const FloatImage& luminance,
             float max_mag = 0.0f;
             int edge_count = 0;
             for (int y = y0; y < y1; ++y) {
+                const size_t row_off = static_cast<size_t>(y) * img_w;
+                const float* lum_row = lum_data + row_off;
+                const float* mag_row = has_edges ? (mag_data + row_off) : nullptr;
                 for (int x = x0; x < x1; ++x) {
-                    const float value = luminance.get(x, y);
+                    const float value = lum_row[x];
                     luminance_sum += value;
                     luminance_square_sum += value * value;
-                    if (!edges.magnitude.empty()) {
-                        const float magnitude = edges.magnitude.get(x, y);
+                    if (has_edges) {
+                        const float magnitude = mag_row[x];
                         magnitude_sum += magnitude;
-                        max_mag = std::max(max_mag, magnitude);
-                        if (edges.is_edge(x, y)) ++edge_count;
+                        if (magnitude > max_mag) max_mag = magnitude;
+                        if (has_edge_mask && edges.edge_mask[row_off + static_cast<size_t>(x)]) ++edge_count;
                     }
                 }
             }
@@ -447,28 +461,61 @@ std::vector<CellStats> CellStatsAggregator::compute(const FloatImage& luminance,
             const float mean_sq = mean(luminance_square_sum);
             stats.luminance_variance = std::max(0.0f, mean_sq - stats.mean_luminance * stats.mean_luminance);
             stats.local_contrast = std::sqrt(stats.luminance_variance);
-            if (!edges.magnitude.empty()) {
+            if (has_edges) {
                 stats.edge_strength = mean(magnitude_sum);
                 stats.edge_strength_max = max_mag;
                 stats.edge_occupancy = static_cast<float>(edge_count) / count;
                 stats.is_edge_cell = stats.edge_occupancy >= config_.edge_threshold || max_mag >= config_.edge_threshold;
             }
-            if (grad) {
+            if (has_grad) {
                 if (config_.enable_orientation_histogram) {
-                    compute_orientation_histogram(grad->gx, grad->gy, x0, y0, x1, y1,
-                                                  stats.orientation_histogram, config_.orientation_bins);
+                    std::fill(stats.orientation_histogram, stats.orientation_histogram + ori_bins, 0.0f);
                 }
-                
-                compute_structure_tensor(grad->gx, grad->gy, x0, y0, x1, y1,
-                                         stats.structure_coherence, stats.dominant_orientation);
-                
+                double Jxx = 0.0, Jxy = 0.0, Jyy = 0.0;
                 float sum_gx = 0.0f, sum_gy = 0.0f;
                 for (int y = y0; y < y1; ++y) {
+                    const size_t row_off = static_cast<size_t>(y) * img_w;
+                    const float* gx_row = gx_data + row_off;
+                    const float* gy_row = gy_data + row_off;
                     for (int x = x0; x < x1; ++x) {
-                        sum_gx += grad->gx.get(x, y);
-                        sum_gy += grad->gy.get(x, y);
+                        const float grad_x = gx_row[x];
+                        const float grad_y = gy_row[x];
+                        Jxx += grad_x * grad_x;
+                        Jxy += grad_x * grad_y;
+                        Jyy += grad_y * grad_y;
+                        sum_gx += grad_x;
+                        sum_gy += grad_y;
+                        if (config_.enable_orientation_histogram) {
+                            const float mag = std::sqrt(grad_x * grad_x + grad_y * grad_y);
+                            if (mag >= 0.001f) {
+                                const float angle = std::atan2(grad_y, grad_x) + kPi;
+                                int bin = static_cast<int>(angle * inv_two_pi_bins) % ori_bins;
+                                if (bin < 0) bin += ori_bins;
+                                stats.orientation_histogram[bin] += mag;
+                            }
+                        }
                     }
                 }
+                if (config_.enable_orientation_histogram) {
+                    float total = 0.0f;
+                    for (int i = 0; i < ori_bins; ++i) total += stats.orientation_histogram[i];
+                    if (total > 0.0f) {
+                        const float inv_total = 1.0f / total;
+                        for (int i = 0; i < ori_bins; ++i) stats.orientation_histogram[i] *= inv_total;
+                    }
+                }
+                Jxx /= count;
+                Jxy /= count;
+                Jyy /= count;
+                const double trace = Jxx + Jyy;
+                const double det = Jxx * Jyy - Jxy * Jxy;
+                const double discriminant = std::max(0.0, trace * trace - 4.0 * det);
+                const double lambda1 = (trace + std::sqrt(discriminant)) * 0.5;
+                const double lambda2 = (trace - std::sqrt(discriminant)) * 0.5;
+                constexpr double eps = 1e-8;
+                stats.structure_coherence = std::clamp(
+                    static_cast<float>((lambda1 - lambda2) / (lambda1 + lambda2 + eps)), 0.0f, 1.0f);
+                stats.dominant_orientation = static_cast<float>(0.5 * std::atan2(2.0 * Jxy, Jxx - Jyy));
                 stats.mean_gx = sum_gx / count;
                 stats.mean_gy = sum_gy / count;
                 stats.cell_orientation = std::atan2(stats.mean_gy, stats.mean_gx);

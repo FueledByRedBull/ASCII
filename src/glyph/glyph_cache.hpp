@@ -3,6 +3,7 @@
 #include "font_loader.hpp"
 #include "glyph_stats.hpp"
 #include "core/edge_detector.hpp"
+#include <array>
 #include <vector>
 #include <string>
 #include <unordered_map>
@@ -28,6 +29,7 @@ public:
     
 private:
     void render_and_analyze(uint32_t codepoint);
+    void rebuild_ascii_fast_tables();
     
     FontLoader* loader_ = nullptr;
     int cell_width_ = 8;
@@ -36,6 +38,8 @@ private:
     
     std::unordered_map<uint32_t, GlyphBitmap> bitmaps_;
     std::unordered_map<uint32_t, GlyphStats> stats_;
+    std::array<const GlyphBitmap*, 128> ascii_bitmaps_{};
+    std::array<const GlyphStats*, 128> ascii_stats_{};
     
     std::vector<uint32_t> brightness_sorted_;
     std::vector<uint32_t> edge_glyphs_;

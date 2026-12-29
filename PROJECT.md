@@ -338,6 +338,11 @@ cmake -S . -B build-avx2 -DCMAKE_BUILD_TYPE=Release -DASCII_USE_OPENCV=OFF -DASC
 | video | still (`.png`, `.jpg`, `.jpeg`, `.bmp`) | write the first rendered frame only |
 | any | unsupported extension | fail before processing with a clear error |
 
+Optional CLI output helpers:
+
+- `--discord`: opens the source first and clamps/fits `--cols` and `--rows` to the source aspect ratio so the rendered plain-text frame wrapped in a triple-backtick code block (`rows * (cols + 1) + 7`) stays strictly under Discord's 2,000-character limit.
+- `--text-out <FILE>`: writes plain-text ASCII frames alongside an `-o` still-image or video export in one render pass, subject to the same collision and directory checks as `-o`.
+
 ### Replay Commands
 
 ```powershell

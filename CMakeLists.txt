@@ -157,6 +157,8 @@ if(MSVC)
     target_sources(ascii-engine-core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src/windows.manifest)
 else()
     target_compile_options(ascii-engine-core PRIVATE -Wall -Wextra)
+    # Keep SIMD intrinsics and scalar reference code bit-identical on FMA-capable targets (e.g. x86-64-v3).
+    target_compile_options(ascii-engine-core PUBLIC -ffp-contract=off)
 endif()
 
 set(ASCII_IS_X86 FALSE)
@@ -198,6 +200,9 @@ endif()
 
 add_executable(ascii-engine src/main.cpp)
 target_link_libraries(ascii-engine PRIVATE ascii-engine-core)
+if(MSVC)
+    target_link_options(ascii-engine PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF>)
+endif()
 
 option(BUILD_TESTS "Build unit tests" ON)
 if(BUILD_TESTS)

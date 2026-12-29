@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   CHAR_SETS,
   COLOR_MODES,
+  discordCodeblockChars,
   matchPresetId,
   type PresetDefinition,
 } from "../presets";
@@ -166,25 +167,37 @@ export function Inspector({
             </h2>
             <span className="panel-group__readout">
               {options.cols} × {options.rows}
+              {options.discord
+                ? ` · ${discordCodeblockChars(options.cols, options.rows).toLocaleString()} / 2k`
+                : ""}
             </span>
           </div>
           <div className="controls-stack">
             <SliderControl
               label="Columns"
-              min={24}
-              max={240}
+              min={16}
+              max={options.discord ? 120 : 240}
               step={2}
               value={options.cols}
               onChange={(cols) => onUpdateOptions({ cols })}
             />
             <SliderControl
               label="Rows"
-              min={12}
-              max={120}
+              min={8}
+              max={options.discord ? 60 : 120}
               step={1}
               value={options.rows}
               onChange={(rows) => onUpdateOptions({ rows })}
             />
+            <label className="toggle-row">
+              <span className="toggle-row__label">Discord (&lt;2,000 chars)</span>
+              <input
+                type="checkbox"
+                checked={options.discord}
+                onChange={(e) => onUpdateOptions({ discord: e.target.checked })}
+                className="studio-switch"
+              />
+            </label>
           </div>
         </section>
 

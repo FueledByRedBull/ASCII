@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <vector>
@@ -15,7 +16,6 @@ namespace {
 
 constexpr uint32_t kCrcPolynomial = 0xEDB88320u;
 constexpr uint32_t kAdlerMod = 65521u;
-constexpr size_t kMaxStoredBlock = 65535u;
 constexpr std::array<uint8_t, 8> kPngSignature = {
     0x89u, 0x50u, 0x4Eu, 0x47u, 0x0Du, 0x0Au, 0x1Au, 0x0Au
 };
@@ -49,7 +49,14 @@ uint32_t adler32_update(uint32_t adler, const uint8_t* data, size_t len) {
     while (len > 0) {
         // 5552 is the largest block that cannot overflow uint32_t s2 before modulo.
         const size_t chunk = std::min<size_t>(len, 5552u);
-        for (size_t i = 0; i < chunk; ++i) {
+        size_t i = 0;
+        for (; i + 4 <= chunk; i += 4) {
+            s1 += data[i];     s2 += s1;
+            s1 += data[i + 1]; s2 += s1;
+            s1 += data[i + 2]; s2 += s1;
+            s1 += data[i + 3]; s2 += s1;
+        }
+        for (; i < chunk; ++i) {
             s1 += data[i];
             s2 += s1;
         }
@@ -100,6 +107,244 @@ bool write_chunk(FILE* file, const char type[4], const uint8_t* data, size_t len
     return write_all(file, crc_be, 4);
 }
 
+struct FixedHuffTables {
+    std::array<uint16_t, 288> lit_code{};
+    std::array<uint8_t, 288> lit_bits{};
+    std::array<uint8_t, 30> dist_code{};
+};
+
+uint16_t reverse_bits(uint16_t v, int bits) {
+    uint16_t r = 0;
+    for (int i = 0; i < bits; ++i) {
+        r = static_cast<uint16_t>((r << 1) | (v & 1u));
+        v >>= 1;
+    }
+    return r;
+}
+
+const FixedHuffTables& fixed_huff_tables() {
+    static const FixedHuffTables tables = []() {
+        FixedHuffTables t{};
+        for (uint16_t i = 0; i <= 143; ++i) {
+            t.lit_code[i] = reverse_bits(static_cast<uint16_t>(48u + i), 8);
+            t.lit_bits[i] = 8;
+        }
+        for (uint16_t i = 144; i <= 255; ++i) {
+            t.lit_code[i] = reverse_bits(static_cast<uint16_t>(400u + (i - 144u)), 9);
+            t.lit_bits[i] = 9;
+        }
+        for (uint16_t i = 256; i <= 279; ++i) {
+            t.lit_code[i] = reverse_bits(static_cast<uint16_t>(i - 256u), 7);
+            t.lit_bits[i] = 7;
+        }
+        for (uint16_t i = 280; i <= 287; ++i) {
+            t.lit_code[i] = reverse_bits(static_cast<uint16_t>(192u + (i - 280u)), 8);
+            t.lit_bits[i] = 8;
+        }
+        for (uint16_t i = 0; i < 30; ++i) {
+            t.dist_code[i] = static_cast<uint8_t>(reverse_bits(i, 5));
+        }
+        return t;
+    }();
+    return tables;
+}
+
+constexpr std::array<uint16_t, 29> kLenBase = {
+    3, 4, 5, 6, 7, 8, 9, 10,
+    11, 13, 15, 17, 19, 23, 27, 31,
+    35, 43, 51, 59, 67, 83, 99, 115,
+    131, 163, 195, 227, 258
+};
+constexpr std::array<uint8_t, 29> kLenExtra = {
+    0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4,
+    5, 5, 5, 5, 0
+};
+constexpr std::array<uint16_t, 30> kDistBase = {
+    1, 2, 3, 4, 5, 7, 9, 13,
+    17, 25, 33, 49, 65, 97, 129, 193,
+    257, 385, 513, 769, 1025, 1537, 2049, 3073,
+    4097, 6145, 8193, 12289, 16385, 24577
+};
+constexpr std::array<uint8_t, 30> kDistExtra = {
+    0, 0, 0, 0, 1, 1, 2, 2,
+    3, 3, 4, 4, 5, 5, 6, 6,
+    7, 7, 8, 8, 9, 9, 10, 10,
+    11, 11, 12, 12, 13, 13
+};
+
+class BitWriter {
+public:
+    explicit BitWriter(std::vector<uint8_t>& out) : out_(out) {}
+
+    inline void write_bits(uint32_t value, int count) {
+        buf_ |= static_cast<uint64_t>(value) << bit_count_;
+        bit_count_ += count;
+        while (bit_count_ >= 8) {
+            out_.push_back(static_cast<uint8_t>(buf_ & 0xFFu));
+            buf_ >>= 8;
+            bit_count_ -= 8;
+        }
+    }
+
+    void flush_zero_pad() {
+        if (bit_count_ > 0) {
+            out_.push_back(static_cast<uint8_t>(buf_ & 0xFFu));
+            buf_ = 0;
+            bit_count_ = 0;
+        }
+    }
+
+private:
+    std::vector<uint8_t>& out_;
+    uint64_t buf_ = 0;
+    int bit_count_ = 0;
+};
+
+// RFC 1951 fixed-Huffman LZ77 compressor with 3-byte hash table and RLE fast path.
+std::vector<uint8_t> zlib_compress_fixed(const uint8_t* src, size_t len, size_t row_bytes) {
+    const auto& ht = fixed_huff_tables();
+    std::vector<uint8_t> out;
+    out.reserve(std::min<size_t>(len / 4 + 64, len + 64));
+
+    // Zlib header: CM=8 (DEFLATE), CINFO=7 (32K window), FLEVEL=0, FCHECK=1.
+    out.push_back(0x78u);
+    out.push_back(0x01u);
+
+    BitWriter bw(out);
+    // BFINAL=1, BTYPE=01 (fixed Huffman).
+    bw.write_bits(0x03u, 3);
+
+    constexpr size_t kHashBits = 15;
+    constexpr size_t kHashSize = 1u << kHashBits;
+    constexpr size_t kMaxWindow = 32768u;
+    constexpr size_t kMaxMatch = 258u;
+    std::vector<int32_t> head(kHashSize, -1);
+
+    auto hash3 = [](const uint8_t* p) -> size_t {
+        const uint32_t v = static_cast<uint32_t>(p[0]) |
+                           (static_cast<uint32_t>(p[1]) << 8) |
+                           (static_cast<uint32_t>(p[2]) << 16);
+        return ((v * 2654435761u) >> (32 - kHashBits)) & (kHashSize - 1u);
+    };
+
+    auto match_len = [&](size_t a, size_t b, size_t limit) -> size_t {
+        size_t m = 0;
+        while (m + 8 <= limit) {
+            uint64_t va = 0, vb = 0;
+            std::memcpy(&va, src + a + m, 8);
+            std::memcpy(&vb, src + b + m, 8);
+            if (va != vb) break;
+            m += 8;
+        }
+        while (m < limit && src[a + m] == src[b + m]) ++m;
+        return m;
+    };
+
+    auto emit_match = [&](size_t length, size_t dist) {
+        size_t l_idx = 0;
+        if (length == 258u) {
+            l_idx = 28u;
+        } else {
+            while (l_idx + 1u < 28u && length >= kLenBase[l_idx + 1u]) ++l_idx;
+        }
+        const uint16_t sym = static_cast<uint16_t>(257u + l_idx);
+        bw.write_bits(ht.lit_code[sym], ht.lit_bits[sym]);
+        if (kLenExtra[l_idx] > 0) {
+            bw.write_bits(static_cast<uint32_t>(length - kLenBase[l_idx]), kLenExtra[l_idx]);
+        }
+
+        size_t d_idx = 0;
+        while (d_idx + 1u < 30u && dist >= kDistBase[d_idx + 1u]) ++d_idx;
+        bw.write_bits(ht.dist_code[d_idx], 5);
+        if (kDistExtra[d_idx] > 0) {
+            bw.write_bits(static_cast<uint32_t>(dist - kDistBase[d_idx]), kDistExtra[d_idx]);
+        }
+    };
+
+    size_t pos = 0;
+    while (pos < len) {
+        size_t best_len = 0;
+        size_t best_dist = 0;
+        const size_t max_len = std::min<size_t>(kMaxMatch, len - pos);
+
+        if (max_len >= 3u) {
+            // Candidate 1: immediate RLE / pixel repeat (dist=1, 3, or 4) — common in ASCII backgrounds.
+            if (pos >= 1u && src[pos] == src[pos - 1u]) {
+                const size_t m = match_len(pos - 1u, pos, max_len);
+                if (m > best_len) {
+                    best_len = m;
+                    best_dist = 1u;
+                }
+            }
+            if (best_len < kMaxMatch && pos >= 3u &&
+                src[pos] == src[pos - 3u] && src[pos + 1u] == src[pos - 2u] && src[pos + 2u] == src[pos - 1u]) {
+                const size_t m = match_len(pos - 3u, pos, max_len);
+                if (m > best_len) {
+                    best_len = m;
+                    best_dist = 3u;
+                }
+            }
+            // Candidate 2: previous scanline match (dist=row_bytes) — common across uniform rows.
+            if (best_len < kMaxMatch && row_bytes >= 3u && row_bytes <= kMaxWindow && pos >= row_bytes) {
+                const size_t prev_row = pos - row_bytes;
+                if (src[prev_row] == src[pos] && src[prev_row + 1u] == src[pos + 1u] &&
+                    src[prev_row + 2u] == src[pos + 2u]) {
+                    const size_t m = match_len(prev_row, pos, max_len);
+                    if (m > best_len) {
+                        best_len = m;
+                        best_dist = row_bytes;
+                    }
+                }
+            }
+            // Candidate 3: 3-byte hash table lookup.
+            const size_t h = hash3(src + pos);
+            const int32_t prev = head[h];
+            head[h] = static_cast<int32_t>(pos);
+            if (best_len < kMaxMatch && prev >= 0) {
+                const size_t cand = static_cast<size_t>(prev);
+                const size_t dist = pos - cand;
+                if (dist >= 1u && dist <= kMaxWindow &&
+                    src[cand] == src[pos] && src[cand + 1u] == src[pos + 1u] && src[cand + 2u] == src[pos + 2u]) {
+                    const size_t m = match_len(cand, pos, max_len);
+                    if (m > best_len) {
+                        best_len = m;
+                        best_dist = dist;
+                    }
+                }
+            }
+        }
+
+        if (best_len >= 3u) {
+            emit_match(best_len, best_dist);
+            // Update hash table for a few skipped positions to keep chain fresh without slowing RLE.
+            const size_t next_pos = pos + best_len;
+            if (best_len <= 16u) {
+                for (size_t p = pos + 1u; p < next_pos && p + 3u <= len; ++p) {
+                    head[hash3(src + p)] = static_cast<int32_t>(p);
+                }
+            } else if (next_pos >= 3u && next_pos <= len) {
+                head[hash3(src + next_pos - 2u)] = static_cast<int32_t>(next_pos - 2u);
+            }
+            pos = next_pos;
+        } else {
+            const uint8_t lit = src[pos++];
+            bw.write_bits(ht.lit_code[lit], ht.lit_bits[lit]);
+        }
+    }
+
+    // End-of-block symbol 256.
+    bw.write_bits(ht.lit_code[256], ht.lit_bits[256]);
+    bw.flush_zero_pad();
+
+    const uint32_t adler = adler32_update(1u, src, len);
+    uint8_t adler_be[4];
+    write_be32(adler_be, adler);
+    out.insert(out.end(), adler_be, adler_be + 4);
+    return out;
+}
+
 }  // namespace
 
 bool write_png_stream(FILE* file,
@@ -148,84 +393,45 @@ bool write_png_stream(FILE* file,
         return false;
     }
 
-    const uint64_t total_raw_bytes = static_cast<uint64_t>(height) * static_cast<uint64_t>(row_bytes);
-    uint64_t remaining = total_raw_bytes;
-    uint32_t adler = 1u;
-    bool first_block = true;
+    const uint64_t total_raw_u64 = static_cast<uint64_t>(height) * static_cast<uint64_t>(row_bytes);
+    if (total_raw_u64 > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+        set_error(error_out, "PNG image size exceeds supported buffer limit");
+        return false;
+    }
+    const size_t total_raw = static_cast<size_t>(total_raw_u64);
 
-    std::vector<uint8_t> block_data;
-    block_data.reserve(kMaxStoredBlock);
-    std::vector<uint8_t> idat_chunk;
-    idat_chunk.reserve(2u + 5u + kMaxStoredBlock + 4u);
-
-    auto flush_block = [&]() -> bool {
-        if (block_data.empty()) {
-            return true;
-        }
-        const size_t block_len = block_data.size();
-        remaining -= static_cast<uint64_t>(block_len);
-        const bool is_final = (remaining == 0);
-        adler = adler32_update(adler, block_data.data(), block_len);
-
-        idat_chunk.clear();
-        if (first_block) {
-            // Zlib header: CM=8 (DEFLATE), CINFO=7 (32K window), FLEVEL=0, FCHECK=1.
-            idat_chunk.push_back(0x78u);
-            idat_chunk.push_back(0x01u);
-            first_block = false;
-        }
-        // RFC 1951 stored (uncompressed) block header: BFINAL | BTYPE=00, LEN, NLEN.
-        const uint16_t len16 = static_cast<uint16_t>(block_len);
-        const uint16_t nlen16 = static_cast<uint16_t>(~len16);
-        idat_chunk.push_back(is_final ? 0x01u : 0x00u);
-        idat_chunk.push_back(static_cast<uint8_t>(len16 & 0xFFu));
-        idat_chunk.push_back(static_cast<uint8_t>((len16 >> 8) & 0xFFu));
-        idat_chunk.push_back(static_cast<uint8_t>(nlen16 & 0xFFu));
-        idat_chunk.push_back(static_cast<uint8_t>((nlen16 >> 8) & 0xFFu));
-        idat_chunk.insert(idat_chunk.end(), block_data.begin(), block_data.end());
-
-        if (is_final) {
-            uint8_t adler_be[4];
-            write_be32(adler_be, adler);
-            idat_chunk.insert(idat_chunk.end(), adler_be, adler_be + 4);
-        }
-
-        block_data.clear();
-        if (!write_chunk(file, "IDAT", idat_chunk.data(), idat_chunk.size())) {
-            set_error(error_out, "Failed to write PNG IDAT chunk");
-            return false;
-        }
-        return true;
-    };
-
-    auto push_byte = [&](uint8_t b) -> bool {
-        block_data.push_back(b);
-        if (block_data.size() == kMaxStoredBlock) {
-            return flush_block();
-        }
-        return true;
-    };
-
+    std::vector<uint8_t> raw(total_raw);
     const uint8_t* pixels = frame.data();
     const size_t src_stride = static_cast<size_t>(width) * 4u;
     for (uint32_t y = 0; y < height; ++y) {
-        if (!push_byte(0u)) {  // PNG filter type 0 (None)
-            return false;
-        }
-        const uint8_t* row = pixels + static_cast<size_t>(y) * src_stride;
-        for (uint32_t x = 0; x < width; ++x) {
-            const size_t off = static_cast<size_t>(x) * 4u;
-            if (!push_byte(row[off]) || !push_byte(row[off + 1]) || !push_byte(row[off + 2])) {
-                return false;
-            }
-            if (include_alpha && !push_byte(row[off + 3])) {
-                return false;
+        uint8_t* dst_row = raw.data() + static_cast<size_t>(y) * row_bytes;
+        dst_row[0] = 0u;  // PNG filter type 0 (None)
+        const uint8_t* src_row = pixels + static_cast<size_t>(y) * src_stride;
+        if (include_alpha) {
+            std::memcpy(dst_row + 1, src_row, src_stride);
+        } else {
+            uint8_t* out_p = dst_row + 1;
+            for (uint32_t x = 0; x < width; ++x) {
+                const size_t off = static_cast<size_t>(x) * 4u;
+                out_p[0] = src_row[off];
+                out_p[1] = src_row[off + 1];
+                out_p[2] = src_row[off + 2];
+                out_p += 3;
             }
         }
     }
 
-    if (!flush_block()) {
-        return false;
+    const std::vector<uint8_t> compressed = zlib_compress_fixed(raw.data(), raw.size(), row_bytes);
+    raw.clear();
+    raw.shrink_to_fit();
+
+    constexpr size_t kIdatChunkSize = 256u * 1024u;
+    for (size_t offset = 0; offset < compressed.size(); offset += kIdatChunkSize) {
+        const size_t chunk_len = std::min<size_t>(kIdatChunkSize, compressed.size() - offset);
+        if (!write_chunk(file, "IDAT", compressed.data() + offset, chunk_len)) {
+            set_error(error_out, "Failed to write PNG IDAT chunk");
+            return false;
+        }
     }
 
     if (!write_chunk(file, "IEND", nullptr, 0)) {

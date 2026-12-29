@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { discordCodeblockChars } from "../presets";
 import type {
   ExportFormat,
   PreviewResponse,
@@ -37,6 +38,7 @@ interface CanvasStageProps {
   isDragOver: boolean;
   cols: number;
   rows: number;
+  discordMode: boolean;
   paperMode: boolean;
 }
 
@@ -76,6 +78,7 @@ export function CanvasStage({
   isDragOver,
   cols,
   rows,
+  discordMode,
   paperMode,
 }: CanvasStageProps) {
   const [actualSize, setActualSize] = useState(false);
@@ -124,7 +127,9 @@ export function CanvasStage({
             disabled={!canCopyText}
             title={
               canCopyText
-                ? "Copy plain ASCII text to clipboard"
+                ? discordMode
+                  ? "Copy Discord code block (<2,000 chars) to clipboard"
+                  : "Copy plain ASCII text to clipboard"
                 : "Available for still image previews"
             }
           >
@@ -133,7 +138,13 @@ export function CanvasStage({
             ) : (
               <IconCopy width={14} height={14} />
             )}
-            <span>{textCopied ? "Copied" : "Copy ASCII"}</span>
+            <span>
+              {textCopied
+                ? "Copied"
+                : discordMode
+                  ? "Copy Discord"
+                  : "Copy ASCII"}
+            </span>
           </button>
         </div>
       </header>
@@ -275,7 +286,11 @@ export function CanvasStage({
                 : error
                   ? "Error"
                   : preview
-                    ? `${cols} × ${rows}${timingMs !== null ? ` · ${timingMs} ms` : ""}`
+                    ? `${cols} × ${rows}${
+                        discordMode
+                          ? ` · ${discordCodeblockChars(cols, rows).toLocaleString()} / 2,000 chars`
+                          : ""
+                      }${timingMs !== null ? ` · ${timingMs} ms` : ""}`
                     : "Ready"}
           </span>
         </div>

@@ -97,11 +97,20 @@ int run_main(int argc, char* argv[]) {
     }
 
     const std::string output_target = config.output.target;
+    const std::string text_sidecar = args.text_output;
+    if (!text_sidecar.empty() && !ascii::ends_with_txt(text_sidecar)) {
+        std::cerr << "Error: --text-out destination must use a .txt extension: " << text_sidecar << "\n";
+        return 1;
+    }
     if (!ascii::validate_output_destination(output_target) ||
+        !ascii::validate_output_destination(text_sidecar) ||
         !ascii::validate_output_destination(config.output.replay_path)) return 1;
     if (ascii::same_local_path(config.input.source, output_target) ||
+        ascii::same_local_path(config.input.source, text_sidecar) ||
         ascii::same_local_path(config.input.source, config.output.replay_path) ||
-        ascii::same_local_path(output_target, config.output.replay_path)) {
+        ascii::same_local_path(output_target, text_sidecar) ||
+        ascii::same_local_path(output_target, config.output.replay_path) ||
+        ascii::same_local_path(text_sidecar, config.output.replay_path)) {
         std::cerr << "Error: Input, output, and replay paths must be distinct\n";
         return 1;
     }
@@ -113,25 +122,21 @@ int run_main(int argc, char* argv[]) {
 
     int cols = config.grid.cols > 0 ? config.grid.cols : term_info.cols;
     int rows = config.grid.rows > 0 ? config.grid.rows : term_info.rows;
-    const int grid_cells = (cols > 0 && rows > 0)
-        ? static_cast<int>(std::min<int64_t>(static_cast<int64_t>(cols) * rows,
-                                              std::numeric_limits<int>::max()))
-        : 0;
     const bool ramp_mode = config.selector.mode == "ramp";
-    ascii::configure_default_openmp_threads(args.fast_mode || ramp_mode, grid_cells);
     uint64_t source_memory_budget = 512ull * 1024ull * 1024ull;
     const size_t audio_memory_limit = (config.debug.strict_memory ? 32ull : 256ull) * 1024ull * 1024ull;
-    if (config.debug.strict_memory) {
+    auto check_strict_memory = [&](int check_cols, int check_rows) -> bool {
+        if (!config.debug.strict_memory) return true;
         constexpr size_t kStrictMemoryBudgetBytes = 512ull * 1024ull * 1024ull;
-        const size_t pixel_width = static_cast<size_t>(cols) * static_cast<size_t>(config.grid.cell_width);
-        const size_t pixel_height = static_cast<size_t>(rows) * static_cast<size_t>(config.grid.cell_height);
+        const size_t pixel_width = static_cast<size_t>(check_cols) * static_cast<size_t>(config.grid.cell_width);
+        const size_t pixel_height = static_cast<size_t>(check_rows) * static_cast<size_t>(config.grid.cell_height);
         const size_t pixels = pixel_width * pixel_height;
-        const size_t cells = static_cast<size_t>(cols) * static_cast<size_t>(rows);
+        const size_t cells = static_cast<size_t>(check_cols) * static_cast<size_t>(check_rows);
         const size_t audio_reserve = !config.no_audio && output_kind == ascii::OutputKind::Terminal
             ? audio_memory_limit * 3 : 0;
         const size_t bilateral_reserve = config.color.use_bilateral_grid
-            ? static_cast<size_t>(std::min(cols, config.color.bilateral_spatial_bins)) *
-              std::min(rows, config.color.bilateral_spatial_bins) *
+            ? static_cast<size_t>(std::min(check_cols, config.color.bilateral_spatial_bins)) *
+              std::min(check_rows, config.color.bilateral_spatial_bins) *
               config.color.bilateral_range_bins * 5ull * sizeof(float)
             : 0;
         const size_t estimated_bytes = pixels * 96ull + cells * 256ull + audio_reserve + bilateral_reserve +
@@ -139,10 +144,71 @@ int run_main(int argc, char* argv[]) {
         if (estimated_bytes > kStrictMemoryBudgetBytes) {
             std::cerr << "Error: Strict memory estimate exceeds 512 MiB budget (estimated "
                       << (estimated_bytes / (1024ull * 1024ull)) << " MiB)\n";
+            return false;
+        }
+        source_memory_budget = kStrictMemoryBudgetBytes - estimated_bytes;
+        return true;
+    };
+    if (!args.discord && !check_strict_memory(cols, rows)) {
+        return 1;
+    }
+
+    auto source = ascii::create_source(config.input.source);
+    if (config.debug.strict_memory) source->set_pixel_limit(source_memory_budget / 32ull);
+    if (!source->open(config.input.source)) {
+        std::cerr << "Error: Failed to open input: " << config.input.source << "\n";
+        return 1;
+    }
+    const auto* sequence = dynamic_cast<const ascii::ImageSequenceSource*>(source.get());
+    const auto input_uses_path = [&](const std::string& path) {
+        if (path.empty()) return false;
+        if (!sequence) return ascii::same_local_path(config.input.source, path);
+        for (const auto& input : sequence->input_files()) {
+            if (ascii::same_local_path(input, path)) return true;
+        }
+        return false;
+    };
+    if (input_uses_path(output_target) ||
+        input_uses_path(text_sidecar) ||
+        input_uses_path(config.output.replay_path)) {
+        std::cerr << "Error: Input, output, and replay paths must be distinct\n";
+        return 1;
+    }
+
+    if (args.discord) {
+        const auto src_size = source->frame_size();
+        const int cap_cols = args.cols_set ? args.cols : 120;
+        const int cap_rows = args.rows_set ? args.rows : 60;
+        if (args.cols_set && args.rows_set &&
+            ascii::discord_codeblock_char_count(args.cols, args.rows) < ascii::kDiscordMaxMessageChars) {
+            cols = args.cols;
+            rows = args.rows;
+        } else {
+            ascii::fit_discord_grid(src_size.width, src_size.height, config.grid.char_aspect,
+                                    cap_cols, cap_rows, cols, rows);
+        }
+        config.grid.cols = cols;
+        config.grid.rows = rows;
+        if (!check_strict_memory(cols, rows)) {
             return 1;
         }
-        source_memory_budget -= estimated_bytes;
     }
+
+    if (config.debug.strict_memory) {
+        const auto source_size = source->frame_size();
+        const uint64_t source_pixels = static_cast<uint64_t>(std::max(0, source_size.width)) *
+                                       static_cast<uint64_t>(std::max(0, source_size.height));
+        if (source_pixels > source_memory_budget / 32ull) {
+            std::cerr << "Error: Source dimensions exceed strict memory budget\n";
+            return 1;
+        }
+    }
+
+    const int grid_cells = (cols > 0 && rows > 0)
+        ? static_cast<int>(std::min<int64_t>(static_cast<int64_t>(cols) * rows,
+                                              std::numeric_limits<int>::max()))
+        : 0;
+    ascii::configure_default_openmp_threads(args.fast_mode || ramp_mode, grid_cells);
     ascii::ColorMode color_mode = config.color.mode;
     ascii::ColorSpace::init();
 
@@ -278,35 +344,6 @@ int run_main(int argc, char* argv[]) {
         config.temporal.motion_phase_interval * frame_rate_scale)));
     motion_cfg.phase_scene_trigger = config.temporal.motion_phase_scene_trigger;
     ascii::MotionEstimator motion(motion_cfg);
-
-    auto source = ascii::create_source(config.input.source);
-    if (config.debug.strict_memory) source->set_pixel_limit(source_memory_budget / 32ull);
-    if (!source->open(config.input.source)) {
-        std::cerr << "Error: Failed to open input: " << config.input.source << "\n";
-        return 1;
-    }
-    const auto* sequence = dynamic_cast<const ascii::ImageSequenceSource*>(source.get());
-    const auto input_uses_path = [&](const std::string& path) {
-        if (path.empty()) return false;
-        if (!sequence) return ascii::same_local_path(config.input.source, path);
-        for (const auto& input : sequence->input_files()) {
-            if (ascii::same_local_path(input, path)) return true;
-        }
-        return false;
-    };
-    if (input_uses_path(output_target) || input_uses_path(config.output.replay_path)) {
-        std::cerr << "Error: Input, output, and replay paths must be distinct\n";
-        return 1;
-    }
-    if (config.debug.strict_memory) {
-        const auto source_size = source->frame_size();
-        const uint64_t source_pixels = static_cast<uint64_t>(std::max(0, source_size.width)) *
-                                       static_cast<uint64_t>(std::max(0, source_size.height));
-        if (source_pixels > source_memory_budget / 32ull) {
-            std::cerr << "Error: Source dimensions exceed strict memory budget\n";
-            return 1;
-        }
-    }
 
     ascii::AudioPlayer audio;
     audio.set_memory_limit(audio_memory_limit);
@@ -465,11 +502,15 @@ int run_main(int argc, char* argv[]) {
         const bool need_color_stats = need_color_buffer ||
                                       color_mode != ascii::ColorMode::None ||
                                       config.color.use_bilateral_grid;
+        const bool need_edges = !ramp_mode ||
+                                (config.debug.enabled &&
+                                 (config.debug.mode == "edges" || config.debug.mode == "orientation"));
         ascii::PipelineRuntimeCache::Query cache_query;
         cache_query.reuse_limit = std::max(0, config.temporal.motion_max_reuse_frames);
         cache_query.still_threshold = std::max(0.0f, config.temporal.motion_still_scene_threshold);
         cache_query.need_color_buffer = need_color_buffer;
         cache_query.need_color_stats = need_color_stats;
+        cache_query.need_edges = need_edges;
 
         auto cache_decision = pipeline_runtime_cache.begin_frame(frame, cache_query);
         if (cache_decision.reuse_pipeline_result) {
@@ -477,7 +518,8 @@ int run_main(int argc, char* argv[]) {
         } else {
             computed_result = pipeline.process(frame, cache_decision.process_options);
             pipeline_runtime_cache.commit_processed_result(
-                computed_result, need_color_buffer, need_color_stats, cache_decision.reuse_cell_stats);
+                std::move(computed_result), need_color_buffer, need_color_stats,
+                cache_decision.reuse_cell_stats, need_edges);
             result_ptr = &pipeline_runtime_cache.cached_result();
         }
 
@@ -623,6 +665,26 @@ int run_main(int argc, char* argv[]) {
             }
         }
 
+        if (!text_sidecar.empty()) {
+            const std::string sidecar_path = ascii::text_frame_path(
+                text_sidecar,
+                static_cast<uint32_t>(frame_count),
+                is_single_image || output_kind == ascii::OutputKind::StillImage);
+            if (input_uses_path(sidecar_path) ||
+                ascii::same_local_path(output_target, sidecar_path) ||
+                ascii::same_local_path(config.output.replay_path, sidecar_path)) {
+                std::cerr << "Error: Input, output, and replay paths must be distinct\n";
+                text_failed = true;
+                break;
+            }
+            if (!ascii::write_ascii_to_file(
+                    sidecar_path, cells, result.grid_cols, result.grid_rows)) {
+                std::cerr << "Error: Failed to write text output: " << sidecar_path << "\n";
+                text_failed = true;
+                running = false;
+            }
+        }
+
         if (output_kind == ascii::OutputKind::Terminal) {
             const auto render_start = std::chrono::high_resolution_clock::now();
             term_renderer.render(cells);
@@ -653,8 +715,10 @@ int run_main(int argc, char* argv[]) {
                 std::this_thread::sleep_for(remaining);
             }
         }
-        prev_luminance = result.luminance;
-        have_prev_luminance = true;
+        if (!is_single_image && config.temporal.motion_cap_pixels > 0) {
+            prev_luminance = result.luminance;
+            have_prev_luminance = true;
+        }
 
         frame_count++;
     }

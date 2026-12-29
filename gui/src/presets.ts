@@ -142,10 +142,69 @@ export const PROFILES: { value: ProfileName; label: string }[] = [
   { value: "ui", label: "UI" },
 ];
 
+export const DISCORD_MAX_CHARS = 2000;
+export const DISCORD_CODEBLOCK_OVERHEAD = 8; // "```\n" + "\n```"
+export const DISCORD_PAYLOAD_BUDGET = 1990; // keeps total <= 1998 < 2000
+
+export function discordCodeblockChars(cols: number, rows: number): number {
+  const c = Math.max(1, Math.floor(cols));
+  const r = Math.max(1, Math.floor(rows));
+  return r * (c + 1) - 1 + DISCORD_CODEBLOCK_OVERHEAD;
+}
+
+export function fitDiscordGrid(
+  srcW: number,
+  srcH: number,
+  maxCols = 120,
+  maxRows = 60,
+): { cols: number; rows: number } {
+  const aspect = srcW > 0 && srcH > 0 ? srcW / srcH : 16 / 9;
+  const targetRatio = Math.max(0.1, aspect * 2.0);
+  let bestCols = 64;
+  let bestRows = 28;
+  let bestScore = -1;
+
+  for (let r = 1; r <= maxRows; r += 1) {
+    const cBudget = Math.floor((DISCORD_PAYLOAD_BUDGET + 1) / r) - 1;
+    if (cBudget < 1) break;
+    const cLim = Math.min(maxCols, cBudget);
+    const cIdeal = Math.round(r * targetRatio);
+    const c = Math.max(1, Math.min(cLim, cIdeal));
+    const ratio = c / r;
+    const relErr = Math.abs(ratio - targetRatio) / targetRatio;
+    const score = (c * r) / (1 + 4 * relErr * relErr);
+    if (score > bestScore) {
+      bestScore = score;
+      bestCols = c;
+      bestRows = r;
+    }
+  }
+  return { cols: bestCols, rows: bestRows };
+}
+
+export function clampDiscordGrid(
+  cols: number,
+  rows: number,
+  changed: "cols" | "rows",
+): { cols: number; rows: number } {
+  let c = Math.max(12, Math.min(240, Math.round(cols)));
+  let r = Math.max(6, Math.min(120, Math.round(rows)));
+  if (discordCodeblockChars(c, r) < DISCORD_MAX_CHARS) {
+    return { cols: c, rows: r };
+  }
+  if (changed === "cols") {
+    r = Math.max(1, Math.floor((DISCORD_PAYLOAD_BUDGET + 1) / (c + 1)));
+  } else {
+    c = Math.max(1, Math.floor((DISCORD_PAYLOAD_BUDGET + 1) / r) - 1);
+  }
+  return { cols: c, rows: r };
+}
+
 export const DEFAULT_RENDER_OPTIONS: RenderOptions = {
   inputPath: "",
   cols: 100,
   rows: 40,
+  discord: false,
   charSet: "traditional",
   colorMode: "truecolor",
   profile: "natural",

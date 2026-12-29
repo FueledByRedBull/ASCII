@@ -49,8 +49,11 @@ name = "ascii-studio"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "brotli",
+ "brotli-decompressor",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

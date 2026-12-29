@@ -31,7 +31,7 @@ Rendered directly with `ascii-engine.exe` (`--cols 120 --rows 36 --scale fill`):
 
 <img src="assets/examples/studio-dark.png" alt="ASCII Studio in dark mode showing a truecolor kitten render, preset cards, grid sliders, and export controls" width="900">
 
-ASCII Studio wraps `ascii-engine.exe` in a native Windows window (Tauri v2 with Microsoft Edge WebView2) for drag-and-drop previews, presets (`Classic`, `Classic Paper`, `Full Color`, `Block Art`, `Anime`, `UI / Crisp`), live grid and contour sliders, before/after comparison, plain-text copy, and export to `.png`, `.jpg`, `.bmp`, `.txt`, `.mp4`, `.gif`, and `.areplay`.
+ASCII Studio wraps `ascii-engine.exe` in a native Windows window (Tauri v2 with Microsoft Edge WebView2) for drag-and-drop previews, presets (`Classic`, `Classic Paper`, `Full Color`, `Block Art`, `Anime`, `UI / Crisp`), live grid and contour sliders, a Discord `<2,000`-character mode with one-click fenced copy, before/after comparison, plain-text copy, and export to `.png`, `.jpg`, `.bmp`, `.txt`, `.mp4`, `.gif`, and `.areplay`.
 
 ## Installation
 
@@ -85,15 +85,15 @@ Package a standalone Windows x64 ZIP from a built tree:
 <details>
 <summary>Build and run ASCII Studio on Windows</summary>
 
+Build a single-file standalone `dist\ascii-studio.exe` with the frontend, `ascii-engine.exe`, and runtime DLLs compressed inside using Brotli (requires a built `build-noopencv\ascii-engine.exe`):
+
 ```powershell
-Set-Location gui
-npm install
-npm run build
-Set-Location src-tauri
-cargo build --release
+.\gui\build_standalone.ps1 -EngineDir build-noopencv
 ```
 
-Run `gui\src-tauri\target\release\ascii-studio.exe`, or launch development mode with `npm run tauri:dev` from `gui\`. Set `ASCII_ENGINE_BIN` if `ascii-engine.exe` is not next to `ascii-studio.exe` or inside `build-noopencv\`.
+Run `.\dist\ascii-studio.exe` from any folder without side-by-side DLLs. On first launch it unpacks its private engine runtime once under `%LOCALAPPDATA%\ASCII Studio\runtime\`.
+
+For development with live frontend reload, run `npm run tauri:dev` inside `gui\`, or build a thinner GUI binary that uses an external `ascii-engine.exe` with `cargo build --release --features custom-protocol` inside `gui\src-tauri\`. Set `ASCII_ENGINE_BIN` to override which `ascii-engine.exe` binary ASCII Studio invokes.
 
 </details>
 
@@ -125,6 +125,7 @@ Excerpt from `out.txt`:
 | Live terminal playback | `.\build-noopencv\ascii-engine.exe clip.mp4` |
 | Classic ASCII still (dark) | `.\build-noopencv\ascii-engine.exe photo.jpg --profile classic --cols 120 --rows 36 -o classic.png` |
 | Classic ASCII on white paper with contours | `.\build-noopencv\ascii-engine.exe photo.jpg --profile classic --invert --contours --cols 120 --rows 36 -o paper.png` |
+| Discord-sized ASCII (`<2,000` chars) | `.\build-noopencv\ascii-engine.exe photo.jpg --profile classic --contours --discord -o discord.txt` |
 | Quadrant block-art render | `.\build-noopencv\ascii-engine.exe photo.jpg --color blockart --cols 120 --rows 36 -o blockart.png` |
 | Export MP4 or animated GIF | `.\build-noopencv\ascii-engine.exe clip.mp4 -o out.mp4` |
 | Export numbered text frames | `.\build-noopencv\ascii-engine.exe clip.mp4 -o frames.txt` |
@@ -178,6 +179,8 @@ Environment variables:
 | `--color` | `truecolor` | Color mode: `none`, `16`, `256`, `truecolor`, or `blockart` |
 | `--invert` | off | Reverse brightness ramp and render dark ink on white |
 | `--cols`, `--rows` | auto | Output grid size (`1-500` cols, `1-200` rows) |
+| `--discord` | off | Auto-fit grid to stay under Discord's 2,000-character limit (including triple-backtick fence) |
+| `--text-out` | none | Write plain-text ASCII alongside an image or video `-o` output in one pass |
 | `--fps` | `30` | Target playback and export frame rate (`1-120`) |
 | `--contours`, `--no-contours` | on | Enable or disable ASCII contour outlines (`--contour-thresh`, default `0.055`) |
 | `--scale` | `fit` | Aspect handling: `fit`, `fill`, or `stretch` |

@@ -25,6 +25,7 @@ export interface RenderOptions {
   inputPath: string;
   cols: number;
   rows: number;
+  discord: boolean;
   charSet: CharSet;
   colorMode: ColorMode;
   profile: ProfileName | null;

@@ -8,6 +8,7 @@ namespace ascii {
 struct Args {
     std::string input;
     std::string output;
+    std::string text_output;
     std::string font_path;
     std::string char_set = "basic";
     std::string profile;
@@ -61,6 +62,8 @@ struct Args {
     bool orientation_mode_set = false;
     bool invert = false;
     bool invert_set = false;
+    bool discord = false;
+    bool discord_set = false;
     
     bool profile_live = false;
     bool strict_memory = false;

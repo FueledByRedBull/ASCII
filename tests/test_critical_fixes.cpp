@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <limits>
+#include "../src/core/output_utils.hpp"
 #include "../src/core/temporal.hpp"
 #include "../src/core/edge_detector.hpp"
 #include "../src/core/types.hpp"
@@ -772,6 +773,45 @@ void test_edge_bounds_checking() {
     std::cout << "[OK] Edge bounds checking test passed\n";
 }
 
+void test_discord_and_text_out() {
+    std::cout << "Testing --discord grid sizing and --text-out CLI parsing...\n";
+
+    // Aspect-matched Discord grids across landscape, ultrawide, square, and portrait inputs
+    // must always fit strictly under Discord's 2,000-character limit including ``` code fence.
+    const std::pair<int, int> aspect_cases[] = {
+        {1920, 1080}, {700, 350}, {1024, 1024}, {1080, 1920}, {400, 100}, {100, 400}, {0, 0}
+    };
+    for (const auto& [sw, sh] : aspect_cases) {
+        int c = 0, r = 0;
+        fit_discord_grid(sw, sh, 2.0f, 120, 60, c, r);
+        ASCII_TEST_ASSERT(c >= 1 && c <= 120);
+        ASCII_TEST_ASSERT(r >= 1 && r <= 60);
+        const int total = discord_codeblock_char_count(c, r);
+        ASCII_TEST_ASSERT(total < kDiscordMaxMessageChars);
+        ASCII_TEST_ASSERT(total >= 1200);
+    }
+
+    // CLI parsing for --discord and --text-out
+    char p0[] = "ascii-engine";
+    char p1[] = "input.png";
+    char p2[] = "--discord";
+    char p3[] = "--text-out";
+    char p4[] = "sidecar.txt";
+    char* argv[] = {p0, p1, p2, p3, p4};
+    Args parsed = parse_args(5, argv);
+    ASCII_TEST_ASSERT(parsed.valid);
+    ASCII_TEST_ASSERT(parsed.discord);
+    ASCII_TEST_ASSERT(parsed.discord_set);
+    ASCII_TEST_ASSERT(parsed.text_output == "sidecar.txt");
+
+    // Missing value for --text-out must fail cleanly
+    char* argv_bad[] = {p0, p1, p3};
+    Args bad = parse_args(3, argv_bad);
+    ASCII_TEST_ASSERT(!bad.valid);
+
+    std::cout << "[OK] Discord sizing and --text-out tests passed\n";
+}
+
 void test_font_validation() {
     std::cout << "Testing font security validation...\n";
     
@@ -807,6 +847,7 @@ int main() {
         test_config_toml_validation();
         test_orientation_preset_precedence_and_hash();
         test_classic_profile_and_invert();
+        test_discord_and_text_out();
         test_edge_bounds_checking();
         test_font_validation();
         

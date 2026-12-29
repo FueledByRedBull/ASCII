@@ -8,8 +8,14 @@ edition = "2021"
 name = "ascii_studio_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+embedded-engine = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+brotli = "9.1"
+sha2 = "0.11"
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -17,10 +23,15 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
+brotli-decompressor = "6.4"
+sha2 = "0.11"
+
+[dev-dependencies]
+brotli = "9.1"
 
 [profile.release]
 panic = "abort"
 codegen-units = 1
 lto = true
-opt-level = "s"
+opt-level = "z"
 strip = true

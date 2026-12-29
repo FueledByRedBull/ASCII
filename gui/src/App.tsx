@@ -12,7 +12,14 @@ import {
 import { CanvasStage } from "./components/CanvasStage";
 import { Inspector } from "./components/Inspector";
 import { Toast } from "./components/Toast";
-import { DEFAULT_RENDER_OPTIONS, type PresetDefinition } from "./presets";
+import {
+  clampDiscordGrid,
+  DEFAULT_RENDER_OPTIONS,
+  DISCORD_MAX_CHARS,
+  discordCodeblockChars,
+  fitDiscordGrid,
+  type PresetDefinition,
+} from "./presets";
 import type {
   AppInfo,
   ExportFormat,
@@ -48,6 +55,7 @@ export function App() {
   const [exportFormat, setExportFormat] = useState<ExportFormat>("png");
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [originalUrl, setOriginalUrl] = useState<string | null>(null);
+  const [sourceSize, setSourceSize] = useState<{ w: number; h: number } | null>(null);
   const [isRendering, setIsRendering] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -106,25 +114,45 @@ export function App() {
     };
   }, []);
 
-  // Load original image bytes for Before/After slider & thumbnail
+  // Load original image bytes for Before/After slider, thumbnail, and aspect-matched Discord sizing
   useEffect(() => {
     const path = options.inputPath;
     if (!path) {
       setOriginalUrl(null);
+      setSourceSize(null);
       return;
     }
     const kind = inferKind(path);
     if (kind === "video") {
       setOriginalUrl(null);
+      setSourceSize(null);
       return;
     }
     let cancelled = false;
     readImageDataUrl(path)
       .then((url) => {
-        if (!cancelled) setOriginalUrl(url);
+        if (cancelled) return;
+        setOriginalUrl(url);
+        const img = new Image();
+        img.onload = () => {
+          if (cancelled) return;
+          const dims = { w: img.naturalWidth, h: img.naturalHeight };
+          setSourceSize(dims);
+          setOptions((prev) => {
+            if (!prev.discord) return prev;
+            const fitted = fitDiscordGrid(dims.w, dims.h);
+            return fitted.cols === prev.cols && fitted.rows === prev.rows
+              ? prev
+              : { ...prev, ...fitted };
+          });
+        };
+        img.src = url;
       })
       .catch(() => {
-        if (!cancelled) setOriginalUrl(null);
+        if (!cancelled) {
+          setOriginalUrl(null);
+          setSourceSize(null);
+        }
       });
     return () => {
       cancelled = true;
@@ -219,9 +247,34 @@ export function App() {
     setError(null);
   }, []);
 
-  const handleUpdateOptions = useCallback((patch: Partial<RenderOptions>) => {
-    setOptions((prev) => ({ ...prev, ...patch }));
-  }, []);
+  const handleUpdateOptions = useCallback(
+    (patch: Partial<RenderOptions>) => {
+      setOptions((prev) => {
+        const next: RenderOptions = { ...prev, ...patch };
+        if (patch.discord === true && !prev.discord) {
+          const fitted = fitDiscordGrid(sourceSize?.w ?? 16, sourceSize?.h ?? 9);
+          next.cols = fitted.cols;
+          next.rows = fitted.rows;
+        } else if (next.discord) {
+          if (patch.cols !== undefined && patch.rows === undefined) {
+            const clamped = clampDiscordGrid(next.cols, next.rows, "cols");
+            next.cols = clamped.cols;
+            next.rows = clamped.rows;
+          } else if (patch.rows !== undefined && patch.cols === undefined) {
+            const clamped = clampDiscordGrid(next.cols, next.rows, "rows");
+            next.cols = clamped.cols;
+            next.rows = clamped.rows;
+          } else if (discordCodeblockChars(next.cols, next.rows) >= DISCORD_MAX_CHARS) {
+            const clamped = clampDiscordGrid(next.cols, next.rows, "cols");
+            next.cols = clamped.cols;
+            next.rows = clamped.rows;
+          }
+        }
+        return next;
+      });
+    },
+    [sourceSize],
+  );
 
   const handleSelectPreset = useCallback((preset: PresetDefinition) => {
     setOptions((prev) => ({ ...prev, ...preset.apply }));
@@ -231,14 +284,24 @@ export function App() {
     const text = preview?.asciiText;
     if (!text) return;
     try {
-      await navigator.clipboard.writeText(text);
+      const trimmed = text.replace(/\r\n/g, "\n").replace(/\n+$/, "");
+      const payload = options.discord ? `\`\`\`\n${trimmed}\n\`\`\`` : text;
+      await navigator.clipboard.writeText(payload);
       setTextCopied(true);
-      showToast("success", "Copied ASCII text to clipboard");
+      if (options.discord) {
+        showToast(
+          "success",
+          "Copied for Discord",
+          `${payload.length.toLocaleString()} / ${DISCORD_MAX_CHARS.toLocaleString()} chars · wrapped in code block`,
+        );
+      } else {
+        showToast("success", "Copied ASCII text to clipboard");
+      }
       window.setTimeout(() => setTextCopied(false), 1800);
     } catch {
       showToast("error", "Clipboard access denied");
     }
-  }, [preview?.asciiText, showToast]);
+  }, [options.discord, preview?.asciiText, showToast]);
 
   const handleCopyCli = useCallback(async () => {
     const cmd = preview?.cliCommand;
@@ -347,6 +410,7 @@ export function App() {
         isDragOver={isDragOver}
         cols={options.cols}
         rows={options.rows}
+        discordMode={options.discord}
         paperMode={paperMode}
       />
 
